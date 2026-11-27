@@ -1,0 +1,34 @@
+# Born Native
+
+The tools your model was built to use, in the harness you choose.
+
+## Use with Pi
+
+From this checkout, run `pnpm install` and `pi install .`. Use Pi 1.6.1 and install the CLI for each source you select (`codex`, `claude` or `dsh`). Each source uses its own local configuration and credentials.
+
+Create `~/.config/born-native/config.json`, or `$XDG_CONFIG_HOME/born-native/config.json` when `XDG_CONFIG_HOME` is set. `/reload` in Pi reads it again.
+
+```json
+{
+	"shell": "zsh",
+	"pi": {
+		"openai": {
+			"edit": ["codex", "builtin/read"],
+			"shell": "codex",
+			"search": ["claude/WebSearch", "dsh/web_search"]
+		}
+	}
+}
+```
+
+Each host uses its own model provider IDs. Select a source for a whole category, `source/tool` for a single tool, or an array to combine them. Omitted categories and `builtin` use the host’s existing tools and settings. An empty array disables the category, including its built-in tools.
+
+## Sources
+
+| Source   | `edit`                                  | `shell`                                  | `grep`         | `search`                  |
+| -------- | --------------------------------------- | ---------------------------------------- | -------------- | ------------------------- |
+| `codex`  | `apply_patch`                           | `exec_command`, `write_stdin`            |                |                           |
+| `claude` | `Read`, `Write`, `Edit`, `NotebookEdit` | `Bash`, `PowerShell`                     | `Glob`, `Grep` | `WebSearch`, `WebFetch`   |
+| `dsh`    |                                         | `bash`, `pwsh`, `job_output`, `job_kill` |                | `web_search`, `web_fetch` |
+
+The top-level `shell` sets the preferred interpreter for source tools (`bash`, `pwsh` or `zsh`). Omit it to use the source’s default. An explicit shell tool or a Codex `shell` argument takes precedence. DSH offers Bash and PowerShell. Claude Code’s `Bash` tool on Windows requires Git Bash.
