@@ -1,0 +1,31 @@
+{
+	"name": "@zetaloop/born-native",
+	"version": "0.1.0",
+	"description": "The tools your model was built to use, in the harness you choose.",
+	"type": "module",
+	"license": "MIT",
+	"repository": "github:zetaloop/born-native",
+	"keywords": [
+		"pi-package"
+	],
+	"files": [
+		"src"
+	],
+	"pi": {
+		"extensions": [
+			"./src/index.ts"
+		]
+	},
+	"scripts": {
+		"format": "biome check --write .",
+		"check": "biome check --error-on-warnings . && tsc --noEmit"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*"
+	},
+	"devDependencies": {
+		"@earendil-works/pi-coding-agent": "*",
+		"@types/node": "^26.6.11",
+		"typescript": "^7.0.2"
+	}
+}
