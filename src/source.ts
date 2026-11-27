@@ -16,6 +16,7 @@ export interface Result {
 	structuredContent?: Json;
 	details?: unknown;
 }
+export type Confirm = (title: string, message: string) => Promise<boolean>;
 export interface NativeTool {
 	category: Category;
 	name: string;
@@ -23,7 +24,11 @@ export interface NativeTool {
 	parameters: object;
 	grammar?: string;
 	outputSchema?: object;
-	call(args: Record<string, unknown>, signal?: AbortSignal): Promise<Result>;
+	call(
+		args: Record<string, unknown>,
+		signal?: AbortSignal,
+		confirm?: Confirm,
+	): Promise<Result>;
 }
 export interface Source {
 	tools(cwd: string, choices: readonly Choice[]): Promise<NativeTool[]>;

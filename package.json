@@ -25,7 +25,11 @@
 	},
 	"devDependencies": {
 		"@earendil-works/pi-coding-agent": "*",
+		"@types/cross-spawn": "^6.0.6",
 		"@types/node": "^26.6.11",
 		"typescript": "^7.0.2"
+	},
+	"dependencies": {
+		"cross-spawn": "^7.0.6"
 	}
 }

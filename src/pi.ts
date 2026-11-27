@@ -37,10 +37,17 @@ function definition(tool: NativeTool): ToolDefinition {
 			outputSchema: tool.outputSchema as ToolDefinition["parameters"],
 		}),
 		defaultActive: false,
-		async execute(_id, args, signal) {
+		async execute(_id, args, signal, _update, ctx) {
 			if (!record(args))
 				throw new Error(`Expected an argument object for ${tool.name}`);
-			const result = await tool.call(args, signal);
+			const result = await tool.call(
+				args,
+				signal,
+				ctx.hasUI
+					? (title, message) =>
+							ctx.ui.confirm(title, message, signal ? { signal } : undefined)
+					: undefined,
+			);
 			return { ...result, details: result.details };
 		},
 	};
