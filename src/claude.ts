@@ -20,6 +20,8 @@ const categories = new Map<string, Category>([
 	["NotebookEdit", "edit"],
 	["Glob", "grep"],
 	["Grep", "grep"],
+	["WebSearch", "search"],
+	["WebFetch", "search"],
 	["Bash", "shell"],
 	["PowerShell", "shell"],
 ]);
