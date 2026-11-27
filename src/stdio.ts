@@ -71,13 +71,28 @@ export class Stdio {
 		if (this.failure) throw this.failure;
 		this.child.stdin.write(`${JSON.stringify(message)}\n`);
 	}
-	request(method: string, params: Message): Promise<unknown> {
+	async request(
+		method: string,
+		params: Message,
+		signal?: AbortSignal,
+	): Promise<unknown> {
+		signal?.throwIfAborted();
 		if (this.failure) return Promise.reject(this.failure);
 		const id = ++this.id,
 			pending = Promise.withResolvers<unknown>();
 		this.pending.set(id, pending);
 		this.send({ id, method, params });
-		return pending.promise;
+		const cancel = () => {
+			if (!this.failure) this.send({ method: "cancel", params: { id } });
+		};
+		signal?.addEventListener("abort", cancel, { once: true });
+		try {
+			const result = await pending.promise;
+			signal?.throwIfAborted();
+			return result;
+		} finally {
+			signal?.removeEventListener("abort", cancel);
+		}
 	}
 	async close() {
 		this.child.stdin.end();

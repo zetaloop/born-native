@@ -1,0 +1,8 @@
+- id: pwsh-sandbox
+  disabled: false
+  isolate:
+    shell: pwsh
+- id: tool-pwsh
+  disabled: false
+  isolate:
+    shell: pwsh

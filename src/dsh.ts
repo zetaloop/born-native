@@ -1,0 +1,99 @@
+import { fileURLToPath } from "node:url";
+import { record, type Settings } from "./settings.ts";
+import type { NativeTool, Result, Source } from "./source.ts";
+import { Stdio } from "./stdio.ts";
+
+const categories = new Map<string, "search" | "shell">([
+	["web_search", "search"],
+	["web_fetch", "search"],
+	["bash", "shell"],
+	["pwsh", "shell"],
+	["job_output", "shell"],
+	["job_kill", "shell"],
+]);
+const patch = (name: string) => fileURLToPath(new URL(name, import.meta.url));
+function isShell(name: string | undefined): name is "bash" | "pwsh" {
+	return name === "bash" || name === "pwsh";
+}
+function start(cwd: string, shells: ("bash" | "pwsh")[]) {
+	const args = ["acp", "--patch", patch("dsh.patch.yml")];
+	for (const shell of shells)
+		args.push("--patch", patch(`dsh-${shell}.patch.yml`));
+	const rpc = new Stdio(
+		"dsh",
+		args,
+		{ cwd },
+		() => {},
+		() => {},
+	);
+	async function list(): Promise<NativeTool[]> {
+		const schemas = await rpc.request("tools/list", {});
+		if (!Array.isArray(schemas)) throw new Error("Invalid DSH tool catalog");
+		return schemas.flatMap((tool) => {
+			const category = categories.get(tool.name);
+			if (!category) return [];
+			return [
+				{
+					name: tool.name,
+					description: tool.description,
+					parameters: tool.parameters,
+					category,
+					async call(args, signal) {
+						const result = await rpc.request(
+							"tools/call",
+							{ name: tool.name, arguments: args },
+							signal,
+						);
+						if (!record(result) || !Array.isArray(result.content))
+							throw new Error(`DSH returned no result for ${tool.name}`);
+						return result as unknown as Result;
+					},
+				},
+			];
+		});
+	}
+	return { list, close: () => rpc.close() };
+}
+export function dsh(settings: Settings): Source {
+	const sessions = new Map<string, ReturnType<typeof start>>();
+	return {
+		async tools(cwd, choices) {
+			const requested = choices
+				.filter((c) => c.category === "shell")
+				.map((c) => c.name ?? settings.shell);
+			if (requested.includes("zsh"))
+				throw new Error(
+					"DSH offers bash and pwsh; select dsh/bash or dsh/pwsh for this provider",
+				);
+			const shells = [...new Set(requested.filter(isShell))].sort();
+			const key = shells.join(" ");
+			let session = sessions.get(key);
+			if (!session) {
+				session = start(cwd, shells);
+				sessions.set(key, session);
+			}
+			try {
+				const tools = await session.list();
+				return tools.filter((tool) =>
+					choices.some(({ category, name }) => {
+						if (category !== tool.category) return false;
+						if (name) return tool.name === name;
+						return (
+							!isShell(tool.name) ||
+							!settings.shell ||
+							tool.name === settings.shell
+						);
+					}),
+				);
+			} catch (error) {
+				sessions.delete(key);
+				await session.close();
+				throw error;
+			}
+		},
+		async close() {
+			await Promise.all([...sessions.values()].map((s) => s.close()));
+			sessions.clear();
+		},
+	};
+}

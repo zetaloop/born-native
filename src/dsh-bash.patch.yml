@@ -1,0 +1,8 @@
+- id: bash-sandbox
+  disabled: false
+  isolate:
+    shell: bash
+- id: tool-bash
+  disabled: false
+  isolate:
+    shell: bash
