@@ -16,8 +16,8 @@ export class Stdio {
 		command: string,
 		args: string[],
 		options: { cwd: string; env?: NodeJS.ProcessEnv },
-		receive: (message: Message) => void,
-		onClose: (error: Error) => void,
+		receive?: (message: Message) => void,
+		onClose?: (error: Error) => void,
 	) {
 		this.child = spawn(command, args, {
 			...options,
@@ -33,7 +33,7 @@ export class Stdio {
 			this.failure = error;
 			for (const request of this.pending.values()) request.reject(error);
 			this.pending.clear();
-			onClose(error);
+			onClose?.(error);
 		};
 		this.child.on("error", fail);
 		this.child.stdin.on("error", fail);
@@ -60,7 +60,7 @@ export class Stdio {
 					if (record(message.error))
 						request.reject(new Error(String(message.error.message)));
 					else request.resolve(message.result);
-				} else receive(message);
+				} else receive?.(message);
 			} catch (error) {
 				fail(error instanceof Error ? error : new Error(String(error)));
 				this.child.stdin.end();

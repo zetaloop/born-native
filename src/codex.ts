@@ -5,6 +5,7 @@ import { join } from "node:path";
 import spawn from "cross-spawn";
 import { localEndpoint } from "./endpoint.ts";
 import { record, type Settings } from "./settings.ts";
+import { shellPath } from "./shell.ts";
 import type { Confirm, NativeTool, Result, Source } from "./source.ts";
 import { Stdio } from "./stdio.ts";
 
@@ -68,8 +69,10 @@ async function start(cwd: string, settings: Settings) {
 						...(grammar && { grammar }),
 						call(args, signal, confirm) {
 							const input =
-								name === "exec_command" && settings.shell
-									? { shell: settings.shell, ...args }
+								name === "exec_command" &&
+								settings.shell &&
+								args.shell === undefined
+									? { ...args, shell: shellPath(settings.shell) }
 									: args;
 							return enqueue(
 								custom

@@ -1,16 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { accessSync, constants } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { join } from "node:path";
 import {
 	McpClient,
 	normalizeMcpInputSchema,
 	StdioTransport,
 	toMcpModelContent,
 } from "@earendil-works/pi-mcp";
-import spawn from "cross-spawn";
 import type { Category, Settings, Shell } from "./settings.ts";
+import { shellPath } from "./shell.ts";
 import type { Json, NativeTool, Source } from "./source.ts";
 
 const categories = new Map<string, Category>([
@@ -32,45 +31,20 @@ const shells: Record<Shell, string> = {
 };
 const namedShells: Record<string, Shell> = { Bash: "bash", PowerShell: "pwsh" };
 
-function executable(name: string) {
-	for (const dir of (process.env.PATH ?? "").split(delimiter)) {
-		if (!dir) continue;
-		const path = join(dir, process.platform === "win32" ? `${name}.exe` : name);
-		try {
-			accessSync(path, constants.X_OK);
-			return path;
-		} catch (error) {
-			if (
-				(error as NodeJS.ErrnoException).code !== "ENOENT" &&
-				(error as NodeJS.ErrnoException).code !== "ENOTDIR"
-			)
-				throw error;
-		}
-	}
-	throw new Error(`${name} is not on PATH`);
-}
 function shellEnvironment(shell: Shell | undefined): Record<string, string> {
 	if (!shell) return {};
 	if (shell === "pwsh") return { CLAUDE_CODE_USE_POWERSHELL_TOOL: "1" };
 	const env: Record<string, string> = { CLAUDE_CODE_USE_POWERSHELL_TOOL: "0" };
 	if (process.platform === "win32") {
-		let bash = process.env.CLAUDE_CODE_GIT_BASH_PATH;
-		if (!bash) {
-			const git = spawn.sync("git", ["var", "GIT_SHELL_PATH"], {
-				encoding: "utf8",
-				windowsHide: true,
-			});
-			if (git.error || git.status !== 0)
-				throw git.error ?? new Error(git.stderr);
-			bash = resolve(dirname(git.stdout.trim()), "../../bin/bash.exe");
-		}
-		accessSync(bash, constants.X_OK);
-		env.CLAUDE_CODE_GIT_BASH_PATH = bash;
+		env.CLAUDE_CODE_GIT_BASH_PATH = shellPath(
+			"bash",
+			process.env.CLAUDE_CODE_GIT_BASH_PATH,
+		);
 	}
 	env.CLAUDE_CODE_SHELL =
 		shell === "bash" && env.CLAUDE_CODE_GIT_BASH_PATH
 			? env.CLAUDE_CODE_GIT_BASH_PATH
-			: executable(shell);
+			: shellPath(shell);
 	return env;
 }
 async function connect(cwd: string, shell: Shell | undefined) {
@@ -135,7 +109,15 @@ async function connect(cwd: string, shell: Shell | undefined) {
 		return { tools, close: () => client.close() };
 	} catch (error) {
 		await client.close();
-		throw new Error(transport.stderr.trim() || String(error), { cause: error });
+		const diagnostic = transport.stderr
+			.replace("born-native: Claude renderer ready", "")
+			.trim();
+		throw new Error(
+			[error instanceof Error ? error.message : String(error), diagnostic]
+				.filter(Boolean)
+				.join("\n"),
+			{ cause: error },
+		);
 	}
 }
 

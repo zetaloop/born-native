@@ -1,5 +1,7 @@
+import { delimiter, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { record, type Settings } from "./settings.ts";
+import { shellPath } from "./shell.ts";
 import type { NativeTool, Result, Source } from "./source.ts";
 import { Stdio } from "./stdio.ts";
 
@@ -19,13 +21,16 @@ function start(cwd: string, shells: ("bash" | "pwsh")[]) {
 	const args = ["acp", "--patch", patch("dsh.patch.yml")];
 	for (const shell of shells)
 		args.push("--patch", patch(`dsh-${shell}.patch.yml`));
-	const rpc = new Stdio(
-		"dsh",
-		args,
-		{ cwd },
-		() => {},
-		() => {},
-	);
+	const env = shells.length
+		? {
+				...process.env,
+				PATH: [
+					...shells.map((shell) => dirname(shellPath(shell))),
+					process.env.PATH,
+				].join(delimiter),
+			}
+		: process.env;
+	const rpc = new Stdio("dsh", args, { cwd, env });
 	async function list(): Promise<NativeTool[]> {
 		const schemas = await rpc.request("tools/list", {});
 		if (!Array.isArray(schemas)) throw new Error("Invalid DSH tool catalog");
