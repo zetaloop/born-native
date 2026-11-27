@@ -2,14 +2,22 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 
 export const name = "born-native";
-export const inject = ["appReady", "appExit", "agents", "tools", "web"];
-const names = new Set([
-	"web_search",
-	"web_fetch",
-	"bash",
-	"pwsh",
-	"job_output",
-	"job_kill",
+export const inject = ["appReady", "appExit", "agents", "tools"];
+const categories = new Map([
+	["read", "edit"],
+	["write", "edit"],
+	["edit", "edit"],
+	["apply_patch", "edit"],
+	["str_replace_editor", "edit"],
+	["glob", "grep"],
+	["grep", "grep"],
+	["bash", "shell"],
+	["pwsh", "shell"],
+	["job_list", "shell"],
+	["job_output", "shell"],
+	["job_kill", "shell"],
+	["web_search", "search"],
+	["web_fetch", "search"],
 ]);
 const modelSelection = { provider: "born-native", model: "external" };
 
@@ -79,10 +87,11 @@ export function apply(ctx) {
 						});
 						try {
 							if (method === "tools/list")
-								return ctx.tools
-									.schemas(agent, toolSet)
-									.filter((tool) => names.has(tool.name));
-							if (method !== "tools/call" || !names.has(params.name))
+								return ctx.tools.schemas(agent, toolSet).flatMap((tool) => {
+									const category = categories.get(tool.name);
+									return category ? [{ ...tool, category }] : [];
+								});
+							if (method !== "tools/call" || !categories.has(params.name))
 								throw new Error(`Unknown tool: ${params.name}`);
 							agent.session.append("turn/start", { turn: id });
 							current = params;

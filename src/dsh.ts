@@ -6,14 +6,6 @@ import { shellPath } from "./shell.ts";
 import type { Confirm, NativeTool, Result, Source } from "./source.ts";
 import { Stdio } from "./stdio.ts";
 
-const categories = new Map<string, "search" | "shell">([
-	["web_search", "search"],
-	["web_fetch", "search"],
-	["bash", "shell"],
-	["pwsh", "shell"],
-	["job_output", "shell"],
-	["job_kill", "shell"],
-]);
 const patch = (name: string) => fileURLToPath(new URL(name, import.meta.url));
 function isShell(name: string | undefined): name is "bash" | "pwsh" {
 	return name === "bash" || name === "pwsh";
@@ -55,41 +47,35 @@ function start(cwd: string, shells: ("bash" | "pwsh")[]) {
 	async function list(): Promise<NativeTool[]> {
 		const schemas = await rpc.request("tools/list", {});
 		if (!Array.isArray(schemas)) throw new Error("Invalid DSH tool catalog");
-		return schemas.flatMap((tool) => {
-			const category = categories.get(tool.name);
-			if (!category) return [];
-			return [
-				{
-					name: tool.name,
-					description: tool.description,
-					parameters: tool.parameters,
-					category,
-					async call(args, signal, context) {
-						const token = randomUUID();
-						if (context?.confirm) prompts.set(token, context.confirm);
-						try {
-							const result = await rpc.request(
-								"tools/call",
-								{
-									name: tool.name,
-									arguments: args,
-									token,
-									...(tool.name === "web_search" && {
-										question: context?.userText?.(),
-									}),
-								},
-								signal,
-							);
-							if (!record(result) || !Array.isArray(result.content))
-								throw new Error(`DSH returned no result for ${tool.name}`);
-							return result as unknown as Result;
-						} finally {
-							prompts.delete(token);
-						}
-					},
-				},
-			];
-		});
+		return schemas.map((tool) => ({
+			name: tool.name,
+			description: tool.description,
+			parameters: tool.parameters,
+			category: tool.category,
+			async call(args, signal, context) {
+				const token = randomUUID();
+				if (context?.confirm) prompts.set(token, context.confirm);
+				try {
+					const result = await rpc.request(
+						"tools/call",
+						{
+							name: tool.name,
+							arguments: args,
+							token,
+							...(tool.name === "web_search" && {
+								question: context?.userText?.(),
+							}),
+						},
+						signal,
+					);
+					if (!record(result) || !Array.isArray(result.content))
+						throw new Error(`DSH returned no result for ${tool.name}`);
+					return result as unknown as Result;
+				} finally {
+					prompts.delete(token);
+				}
+			},
+		}));
 	}
 	return { list, close: () => rpc.close() };
 }
