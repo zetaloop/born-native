@@ -1,7 +1,8 @@
-import type {
-	ExtensionAPI,
-	ExtensionContext,
-	ToolDefinition,
+import {
+	AgentSession,
+	type ExtensionAPI,
+	type ExtensionContext,
+	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import {
 	type Category,
@@ -51,6 +52,23 @@ function definition(tool: NativeTool): ToolDefinition {
 			return { ...result, details: result.details };
 		},
 	};
+}
+
+// Pi exposes registration but no inverse. Its SDK session owns the original tool registry.
+function registry(pi: ExtensionAPI) {
+	let session: AgentSession | undefined;
+	const original = AgentSession.prototype.getAllTools;
+	try {
+		AgentSession.prototype.getAllTools = function () {
+			session = this;
+			return original.call(this);
+		};
+		pi.getAllTools();
+	} finally {
+		AgentSession.prototype.getAllTools = original;
+	}
+	if (!session) throw new Error("Cannot access the Pi session tool registry");
+	return session.resourceLoader.getExtensions();
 }
 
 const entryType = "born-native.tools";
@@ -104,7 +122,7 @@ export function registerSources(
 	let settings: Settings = {};
 	let sources: Readonly<Record<string, Source>> = {};
 	let changes: Changes = { removed: [], added: [] };
-	const owned = new Map<string, string>();
+	const owned = new Set<ToolDefinition>();
 	let revision = 0;
 
 	async function select(ctx: ExtensionContext, provider: string | undefined) {
@@ -130,14 +148,29 @@ export function registerSources(
 			}),
 		);
 		if (current !== revision) return;
+		if (
+			!plan.size &&
+			!owned.size &&
+			!changes.added.length &&
+			!changes.removed.length
+		)
+			return;
+		const baseline = new Set(pi.getActiveTools());
+		if (owned.size) {
+			const registrations = registry(pi);
+			for (const ext of registrations.extensions)
+				for (const [name, tool] of ext.tools) {
+					if (owned.has(tool.definition)) {
+						ext.tools.delete(name);
+						baseline.delete(name);
+					}
+				}
+			owned.clear();
+			registrations.runtime.refreshTools();
+		}
 		const info = new Map(pi.getAllTools().map((tool) => [tool.name, tool]));
 		const isBuiltin = (name: string) =>
 			info.get(name)?.sourceInfo.source === "builtin";
-		const isOurs = (name: string) =>
-			owned.has(name) && owned.get(name) === info.get(name)?.sourceInfo.path;
-		const baseline = new Set(
-			pi.getActiveTools().filter((name) => !isOurs(name)),
-		);
 		for (const name of changes.added)
 			if (isBuiltin(name)) baseline.delete(name);
 		for (const name of changes.removed) if (isBuiltin(name)) baseline.add(name);
@@ -174,7 +207,11 @@ export function registerSources(
 				for (const tool of result.value.selected) {
 					const owner = info.get(tool.name)?.sourceInfo.path;
 					const other = selected.get(tool.name);
-					if (owner && !isOurs(tool.name))
+					const replacesBuiltin =
+						isBuiltin(tool.name) &&
+						builtins[category].includes(tool.name) &&
+						!keepBuiltin(choices, tool.name);
+					if (owner && !replacesBuiltin)
 						reject(
 							category,
 							`${source}/${tool.name}: Pi tool name already registered by ${owner}`,
@@ -205,12 +242,11 @@ export function registerSources(
 			.sort();
 		for (const [name, { tool }] of selected) {
 			if (!plan.has(tool.category)) continue;
-			pi.registerTool(definition(tool));
-			const registered = pi.getAllTools().find((t) => t.name === name);
-			if (registered) {
-				owned.set(name, registered.sourceInfo.path);
-				active.add(name);
-			}
+			const native = definition(tool);
+			pi.registerTool(native);
+			owned.add(native);
+			active.add(name);
+			if (isBuiltin(name) && !baseline.has(name)) added.push(name);
 		}
 		const currentNames = pi.getActiveTools();
 		if (
