@@ -41,14 +41,26 @@ function definition(tool: NativeTool): ToolDefinition {
 		async execute(_id, args, signal, _update, ctx) {
 			if (!record(args))
 				throw new Error(`Expected an argument object for ${tool.name}`);
-			const result = await tool.call(
-				args,
-				signal,
-				ctx.hasUI
-					? (title, message) =>
-							ctx.ui.confirm(title, message, signal ? { signal } : undefined)
-					: undefined,
-			);
+			const result = await tool.call(args, signal, {
+				...(ctx.hasUI && {
+					confirm: (title: string, message: string) =>
+						ctx.ui.confirm(title, message, signal ? { signal } : undefined),
+				}),
+				userText() {
+					const entry = ctx.sessionManager
+						.getBranch()
+						.findLast((e) => e.type === "message" && e.message.role === "user");
+					if (entry?.type !== "message" || entry.message.role !== "user")
+						return;
+					const { content } = entry.message;
+					return typeof content === "string"
+						? content
+						: content
+								.filter((b) => b.type === "text")
+								.map((b) => b.text)
+								.join("\n");
+				},
+			});
 			return { ...result, details: result.details };
 		},
 	};
@@ -267,6 +279,10 @@ export function registerSources(
 		await select(ctx, ctx.model?.provider);
 	});
 	pi.on("model_select", (event, ctx) => select(ctx, event.model.provider));
+	pi.on("session_tree", (_event, ctx) => {
+		changes = restored(ctx);
+		return select(ctx, ctx.model?.provider);
+	});
 	pi.on("session_shutdown", async () => {
 		revision++;
 		await Promise.all(Object.values(sources).map((s) => s.close?.()));

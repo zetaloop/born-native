@@ -20,12 +20,44 @@ export function apply(ctx) {
 		let handle;
 		let input;
 		let queue = Promise.resolve();
+		let current;
+		let previousQuestion;
+		const decisions = new Map();
+		ctx.on("approval/request", async (req, next) => {
+			if (!current || req.agent !== handle?.agent) return next();
+			const id = randomUUID();
+			const pending = Promise.withResolvers();
+			decisions.set(id, pending);
+			const cancel = () => pending.resolve("cancelled");
+			const signal = req.signal ?? lifetime.signal;
+			signal.addEventListener("abort", cancel, { once: true });
+			try {
+				if (signal.aborted) return "cancelled";
+				send({
+					id,
+					method: "approval",
+					params: {
+						token: current.token,
+						reason: req.reason,
+						command: current.arguments.command,
+					},
+				});
+				return await pending.promise;
+			} finally {
+				decisions.delete(id);
+				signal.removeEventListener("abort", cancel);
+			}
+		});
 		function send(message) {
 			process.stdout.write(`${JSON.stringify(message)}\n`);
 		}
 		async function request({ id, method, params }) {
 			if (method === "cancel") {
 				running.get(params.id)?.abort();
+				return;
+			}
+			if (method === "decision") {
+				decisions.get(params.id)?.resolve(params.outcome);
 				return;
 			}
 			const ctl = new AbortController();
@@ -52,6 +84,24 @@ export function apply(ctx) {
 									.filter((tool) => names.has(tool.name));
 							if (method !== "tools/call" || !names.has(params.name))
 								throw new Error(`Unknown tool: ${params.name}`);
+							agent.session.append("turn/start", { turn: id });
+							current = params;
+							if (
+								params.name === "web_search" &&
+								previousQuestion !== params.question
+							) {
+								agent.session.append(
+									"user/message",
+									{
+										role: "user",
+										id: randomUUID(),
+										source: { kind: "user" },
+										content: [{ type: "text", text: params.question ?? "" }],
+									},
+									{ surfaceOp: "append" },
+								);
+								previousQuestion = params.question;
+							}
 							const batch = await ctx.agents.withInitiator(agent, () =>
 								ctx.tools.execute({
 									agent,
@@ -69,12 +119,39 @@ export function apply(ctx) {
 							);
 							const { result } = batch.results[0];
 							return {
-								content: result.content,
+								content: await Promise.all(
+									[
+										...result.content,
+										...batch.additionalContexts.flatMap(
+											(message) => message.content,
+										),
+									].map(async (block) => {
+										if (block.type !== "image") return block;
+										const image = await ctx.attachments.readImage(
+											block.attachment,
+											signal,
+										);
+										return {
+											type: "image",
+											data: Buffer.from(image.data).toString("base64"),
+											mimeType: image.ref.mediaType,
+										};
+									}),
+								),
 								isError: result.isError,
 								structuredContent: result.value,
 								details: result.meta,
 							};
 						} finally {
+							if (current) {
+								current = undefined;
+								agent.session.append("turn/end", {
+									turn: id,
+									reason: signal.aborted
+										? { kind: "aborted", reason: { kind: "user" } }
+										: { kind: "completed" },
+								});
+							}
 							toolSet.dispose();
 						}
 					}),

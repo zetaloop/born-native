@@ -27,7 +27,7 @@ export interface NativeTool {
 	call(
 		args: Record<string, unknown>,
 		signal?: AbortSignal,
-		confirm?: Confirm,
+		context?: { confirm?: Confirm; userText?: () => string | undefined },
 	): Promise<Result>;
 }
 export interface Source {

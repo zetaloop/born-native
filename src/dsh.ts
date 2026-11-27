@@ -1,8 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { delimiter, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { record, type Settings } from "./settings.ts";
 import { shellPath } from "./shell.ts";
-import type { NativeTool, Result, Source } from "./source.ts";
+import type { Confirm, NativeTool, Result, Source } from "./source.ts";
 import { Stdio } from "./stdio.ts";
 
 const categories = new Map<string, "search" | "shell">([
@@ -30,7 +31,27 @@ function start(cwd: string, shells: ("bash" | "pwsh")[]) {
 				].join(delimiter),
 			}
 		: process.env;
-	const rpc = new Stdio("dsh", args, { cwd, env });
+	const prompts = new Map<string, Confirm>();
+	const rpc = new Stdio("dsh", args, { cwd, env }, (message) => {
+		if (message.method !== "approval" || !record(message.params)) return;
+		const { token, reason, command } = message.params;
+		const confirm = prompts.get(String(token));
+		const answer = confirm
+			? confirm(
+					"DeepSeek Harness approval",
+					[reason, command].filter(Boolean).join("\n"),
+				).then(
+					(ok) => (ok ? "allowed-once" : "rejected"),
+					() => "cancelled",
+				)
+			: Promise.resolve("unavailable");
+		void answer
+			.then((outcome) => {
+				if (prompts.has(String(token)) || !confirm)
+					rpc.send({ method: "decision", params: { id: message.id, outcome } });
+			})
+			.catch(() => {});
+	});
 	async function list(): Promise<NativeTool[]> {
 		const schemas = await rpc.request("tools/list", {});
 		if (!Array.isArray(schemas)) throw new Error("Invalid DSH tool catalog");
@@ -43,15 +64,28 @@ function start(cwd: string, shells: ("bash" | "pwsh")[]) {
 					description: tool.description,
 					parameters: tool.parameters,
 					category,
-					async call(args, signal) {
-						const result = await rpc.request(
-							"tools/call",
-							{ name: tool.name, arguments: args },
-							signal,
-						);
-						if (!record(result) || !Array.isArray(result.content))
-							throw new Error(`DSH returned no result for ${tool.name}`);
-						return result as unknown as Result;
+					async call(args, signal, context) {
+						const token = randomUUID();
+						if (context?.confirm) prompts.set(token, context.confirm);
+						try {
+							const result = await rpc.request(
+								"tools/call",
+								{
+									name: tool.name,
+									arguments: args,
+									token,
+									...(tool.name === "web_search" && {
+										question: context?.userText?.(),
+									}),
+								},
+								signal,
+							);
+							if (!record(result) || !Array.isArray(result.content))
+								throw new Error(`DSH returned no result for ${tool.name}`);
+							return result as unknown as Result;
+						} finally {
+							prompts.delete(token);
+						}
 					},
 				},
 			];

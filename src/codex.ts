@@ -67,7 +67,7 @@ async function start(cwd: string, settings: Settings) {
 								}
 							: (spec.parameters as object),
 						...(grammar && { grammar }),
-						call(args, signal, confirm) {
+						call(args, signal, context) {
 							const input =
 								name === "exec_command" &&
 								settings.shell &&
@@ -83,7 +83,7 @@ async function start(cwd: string, settings: Settings) {
 											arguments: JSON.stringify(input),
 										},
 								signal,
-								confirm,
+								context?.confirm,
 							);
 						},
 					} satisfies NativeTool,
