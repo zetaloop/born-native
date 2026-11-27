@@ -67,7 +67,7 @@ function definition(tool: NativeTool): ToolDefinition {
 }
 
 // Pi exposes registration but no inverse. Its SDK session owns the original tool registry.
-function registry(pi: ExtensionAPI) {
+function agentSession(pi: ExtensionAPI) {
 	let session: AgentSession | undefined;
 	const original = AgentSession.prototype.getAllTools;
 	try {
@@ -80,7 +80,18 @@ function registry(pi: ExtensionAPI) {
 		AgentSession.prototype.getAllTools = original;
 	}
 	if (!session) throw new Error("Cannot access the Pi session tool registry");
-	return session.resourceLoader.getExtensions();
+	return session;
+}
+
+function unregister(session: AgentSession, tools: Set<ToolDefinition>) {
+	const { extensions, runtime } = session.resourceLoader.getExtensions();
+	for (const { tools: registered } of extensions) {
+		for (const tool of tools) {
+			if (registered.get(tool.name)?.definition === tool)
+				registered.delete(tool.name);
+		}
+	}
+	runtime.refreshTools();
 }
 
 const entryType = "born-native.tools";
@@ -167,18 +178,13 @@ export function registerSources(
 			!changes.removed.length
 		)
 			return;
+		let session: AgentSession | undefined;
 		const baseline = new Set(pi.getActiveTools());
 		if (owned.size) {
-			const registrations = registry(pi);
-			for (const ext of registrations.extensions)
-				for (const [name, tool] of ext.tools) {
-					if (owned.has(tool.definition)) {
-						ext.tools.delete(name);
-						baseline.delete(name);
-					}
-				}
+			for (const { name } of owned) baseline.delete(name);
+			session = agentSession(pi);
+			unregister(session, owned);
 			owned.clear();
-			registrations.runtime.refreshTools();
 		}
 		const info = new Map(pi.getAllTools().map((tool) => [tool.name, tool]));
 		const isBuiltin = (name: string) =>
@@ -238,25 +244,78 @@ export function registerSources(
 				}
 			}
 		}
-		const active = new Set(baseline);
-		for (const [category, choices] of plan) {
-			for (const name of builtins[category]) {
-				if (!isBuiltin(name)) continue;
-				if (keepBuiltin(choices, name)) active.add(name);
-				else active.delete(name);
+		function hostActive(name: string) {
+			if (isBuiltin(name)) {
+				for (const [category, choices] of plan) {
+					if (builtins[category].includes(name))
+						return keepBuiltin(choices, name);
+				}
+			}
+			return baseline.has(name);
+		}
+		if (
+			hostActive("codemode") ||
+			(selected.has("codemode") && plan.has("codemode"))
+		) {
+			const scriptName = (name: string) =>
+				name.replace(/^[^A-Za-z_$]|[^A-Za-z0-9_$]/gu, "_");
+			const names = new Map<string, string>();
+			for (const { name, exposure } of info.values()) {
+				if (
+					exposure === "deferred" ||
+					exposure === "codemode" ||
+					(exposure === "direct" && hostActive(name))
+				)
+					names.set(scriptName(name), name);
+			}
+			for (const [name, { tool }] of selected) {
+				if (!plan.has(tool.category)) continue;
+				const key = scriptName(name);
+				const other = names.get(key);
+				if (other && other !== name) {
+					const previous = selected.get(other);
+					if (previous) plan.delete(previous.tool.category);
+					reject(
+						tool.category,
+						`Code Mode exposes both ${other} and ${name} as tools.${key}`,
+					);
+				} else names.set(key, name);
 			}
 		}
+		for (const [category, group] of Map.groupBy(
+			selected.values(),
+			({ tool }) => tool.category,
+		)) {
+			if (!plan.has(category)) continue;
+			session ??= agentSession(pi);
+			const pending = new Set<ToolDefinition>();
+			try {
+				for (const { source, tool } of group) {
+					const native = definition(tool);
+					pending.add(native);
+					pi.registerTool(native);
+					if (session.getToolDefinition(tool.name) !== native)
+						throw new Error(
+							`${source}/${tool.name} is unavailable in Pi's tool registry`,
+						);
+				}
+				for (const native of pending) owned.add(native);
+			} catch (error) {
+				unregister(session, pending);
+				reject(
+					category,
+					error instanceof Error ? error.message : String(error),
+				);
+			}
+		}
+		const active = new Set([...baseline, ...info.keys()].filter(hostActive));
 		const removed = Array.from(baseline)
 			.filter((n) => !active.has(n))
 			.sort();
 		const added = Array.from(active)
 			.filter((n) => !baseline.has(n))
 			.sort();
-		for (const [name, { tool }] of selected) {
-			if (!plan.has(tool.category)) continue;
-			const native = definition(tool);
-			pi.registerTool(native);
-			owned.add(native);
+		for (const { name } of owned) {
 			active.add(name);
 			if (isBuiltin(name) && !baseline.has(name)) added.push(name);
 		}
