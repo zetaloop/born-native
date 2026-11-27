@@ -1,5 +1,7 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 
-const bornNative: ExtensionFactory = () => {};
+import { registerSources } from "./pi.ts";
+
+const bornNative: ExtensionFactory = (pi) => registerSources(pi, () => ({}));
 
 export default bornNative;

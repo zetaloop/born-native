@@ -1,0 +1,31 @@
+import type { Category, Choice } from "./settings.ts";
+
+export type Json =
+	| string
+	| number
+	| boolean
+	| null
+	| Json[]
+	| { [key: string]: Json };
+export type Content =
+	| { type: "text"; text: string }
+	| { type: "image"; data: string; mimeType: string };
+export interface Result {
+	content: Content[];
+	isError?: boolean;
+	structuredContent?: Json;
+	details?: unknown;
+}
+export interface NativeTool {
+	category: Category;
+	name: string;
+	description: string;
+	parameters: object;
+	grammar?: string;
+	outputSchema?: object;
+	call(args: Record<string, unknown>, signal?: AbortSignal): Promise<Result>;
+}
+export interface Source {
+	tools(cwd: string, choices: readonly Choice[]): Promise<NativeTool[]>;
+	close?(): Promise<void>;
+}
