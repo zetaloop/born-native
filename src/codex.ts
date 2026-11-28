@@ -3,6 +3,7 @@ import { mkdtempDisposable, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import spawn from "cross-spawn";
+import { commandOutput } from "./codex-output.ts";
 import { searchRoute } from "./codex-search.ts";
 import { localEndpoint } from "./endpoint.ts";
 import { record, type Settings } from "./settings.ts";
@@ -21,10 +22,15 @@ interface Invocation {
 	item?: Record<string, unknown>;
 	sent?: boolean;
 	result?: Result;
-	changes?: unknown[];
-	searchResults?: unknown[];
+	details?: {
+		command?: string;
+		actions?: unknown[];
+		changes?: unknown[];
+		results?: unknown[];
+	};
 	output: string;
-	processItem?: string;
+	process?: { callId: string; command: string };
+	sessionId?: string;
 	failed?: boolean;
 	history?: ConversationText[];
 	update?: Update;
@@ -49,7 +55,7 @@ async function start(cwd: string, settings: Settings, search: boolean) {
 	let threadId: string;
 	let declarations: NativeTool[] = [];
 	let queue: Promise<unknown> = Promise.resolve();
-	const processes = new Map<string, string>();
+	const processes = new Map<string, NonNullable<Invocation["process"]>>();
 	let closed = false;
 	let route: Awaited<ReturnType<typeof searchRoute>> | undefined;
 	const endpoint = await localEndpoint(async (path, body, headers, signal) => {
@@ -195,12 +201,13 @@ async function start(cwd: string, settings: Settings, search: boolean) {
 					active.item.name === "exec_command") &&
 				typeof output === "string"
 			) {
-				const status =
-					/^(?:Chunk ID: [^\n]*\n)?Wall time: [^\n]*\nProcess (?:exited with code (-?\d+)|running with session ID \d+)/.exec(
-						output,
-					);
+				const status = commandOutput(output);
 				active.failed =
-					!status || (status[1] !== undefined && Number(status[1]) !== 0);
+					!status || (status.exitCode !== undefined && status.exitCode !== 0);
+				if (status?.sessionId && active.process)
+					processes.set(status.sessionId, active.process);
+				else if (status?.exitCode !== undefined && active.sessionId)
+					processes.delete(active.sessionId);
 			}
 		}
 		const id = `resp_${randomUUID()}`;
@@ -239,11 +246,22 @@ async function start(cwd: string, settings: Settings, search: boolean) {
 			...(history && { history }),
 			...(update && { update }),
 		};
-		if (item?.name === "write_stdin" && typeof item.arguments === "string") {
-			const original = processes.get(
-				String(JSON.parse(item.arguments).session_id),
-			);
-			if (original) call.processItem = original;
+		if (
+			(item?.name === "exec_command" || item?.name === "write_stdin") &&
+			typeof item.arguments === "string"
+		) {
+			const args = JSON.parse(item.arguments);
+			if (item.name === "exec_command")
+				call.process = { callId: call.id, command: args.cmd };
+			else {
+				call.sessionId = String(args.session_id);
+				const original = processes.get(call.sessionId);
+				if (original) {
+					call.process = original;
+					call.details = { command: original.command };
+					call.update?.({ content: [], details: call.details });
+				}
+			}
 		}
 		active = call;
 		// The process can exit before the turn/start response arrives.
@@ -290,8 +308,7 @@ async function start(cwd: string, settings: Settings, search: boolean) {
 				throw new Error(`Codex returned no tool result for ${item.name}`);
 			return {
 				...(call.result ?? { content: [] }),
-				...(call.changes && { details: { changes: call.changes } }),
-				...(call.searchResults && { details: { results: call.searchResults } }),
+				...(call.details && { details: call.details }),
 				...(call.failed && { isError: true }),
 			};
 		} finally {
@@ -324,25 +341,30 @@ async function start(cwd: string, settings: Settings, search: boolean) {
 					),
 				);
 		} else if (
-			item.type === "commandExecution" &&
-			params.threadId === threadId &&
-			typeof item.id === "string" &&
-			typeof item.processId === "string"
-		) {
-			if (message.method === "item/started")
-				processes.set(item.processId, item.id);
-			else if (message.method === "item/completed")
-				processes.delete(item.processId);
-		} else if (
 			message.method === "item/commandExecution/outputDelta" &&
 			active?.update &&
 			params.threadId === threadId &&
 			(params.itemId === active.id ||
-				(active.processItem && params.itemId === active.processItem)) &&
+				(active.process && params.itemId === active.process.callId)) &&
 			typeof params.delta === "string"
 		) {
 			active.output += params.delta;
-			active.update({ content: [{ type: "text", text: active.output }] });
+			active.update({
+				content: [{ type: "text", text: active.output }],
+				details: active.details,
+			});
+		} else if (
+			message.method === "item/completed" &&
+			item.type === "commandExecution" &&
+			active &&
+			item.id === active.id &&
+			Array.isArray(item.commandActions) &&
+			item.commandActions.length &&
+			item.commandActions.every(
+				(action) => record(action) && action.type !== "unknown",
+			)
+		) {
+			active.details = { actions: item.commandActions };
 		} else if (
 			message.method === "item/completed" &&
 			item.type === "webSearch" &&
@@ -350,15 +372,15 @@ async function start(cwd: string, settings: Settings, search: boolean) {
 			item.id === active.id &&
 			Array.isArray(item.results)
 		) {
-			active.searchResults = item.results;
+			active.details = { results: item.results };
 		} else if (
 			message.method === "item/completed" &&
 			item.type === "fileChange"
 		) {
-			if (active) {
+			if (active && item.id === active.id) {
 				active.failed = item.status !== "completed";
-				if (item.id === active.id && Array.isArray(item.changes))
-					active.changes = item.changes;
+				if (Array.isArray(item.changes))
+					active.details = { changes: item.changes };
 			}
 		} else if (message.id !== undefined) {
 			if (message.method === "item/permissions/requestApproval") {

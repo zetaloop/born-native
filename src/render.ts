@@ -15,6 +15,7 @@ import {
 	type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Text } from "@earendil-works/pi-tui";
+import { commandOutput } from "./codex-output.ts";
 import { record } from "./settings.ts";
 
 function text(value: unknown): string {
@@ -101,6 +102,10 @@ function replacement(before: string, after: string) {
 	);
 }
 
+function diffStat(added: number, removed: number, theme: Theme) {
+	return `${theme.fg("toolDiffAdded", `+${added}`)} ${theme.fg("toolDiffRemoved", `-${removed}`)}`;
+}
+
 function patchFiles(
 	details: unknown,
 	theme: Theme,
@@ -117,7 +122,9 @@ function patchFiles(
 			)
 				return [];
 			const { type } = change.kind;
-			const path = pathLabel(change.path, cwd);
+			let path = pathLabel(change.path, cwd);
+			if (typeof change.kind.move_path === "string")
+				path += ` → ${pathLabel(change.kind.move_path, cwd)}`;
 			const mark = type === "add" ? "A" : type === "delete" ? "D" : "M";
 			const body = text(change.diff);
 			const lines =
@@ -131,7 +138,11 @@ function patchFiles(
 									`${type === "delete" ? "-" : "+"}${index + 1} ${line}`,
 							);
 			return [
-				theme.fg("accent", `${mark} ${path}`),
+				`${theme.fg("accent", `${mark} ${path}`)} ${diffStat(
+					body ? lines.filter((line) => line.startsWith("+")).length : 0,
+					body ? lines.filter((line) => line.startsWith("-")).length : 0,
+					theme,
+				)}`,
 				...(body
 					? [preview(lines.join("\n"), expanded, theme, renderDiff)]
 					: []),
@@ -146,17 +157,32 @@ function patchFiles(
 	});
 }
 
-function codexOutput(raw: string) {
-	if (!raw.startsWith("Chunk ID: ")) return raw;
-	const marker = /\r?\n(?:Final output|Output):\r?\n/.exec(raw);
-	if (!marker) return raw;
-	const status = raw
-		.slice(0, marker.index)
-		.split(/\r?\n/)
-		.find((line) => line.startsWith("Process "));
-	return [raw.slice(marker.index + marker[0].length).trimEnd(), status]
-		.filter(Boolean)
-		.join("\n");
+function commandAction(action: unknown, cwd: string): string {
+	if (!record(action)) return "";
+	if (action.type === "read") return `Read ${pathLabel(action.path, cwd)}`;
+	if (action.type === "listFiles")
+		return `List ${pathLabel(action.path, cwd) || "."}`;
+	if (action.type === "search")
+		return ["Search", text(action.query), pathLabel(action.path, cwd)]
+			.filter(Boolean)
+			.join(" ");
+	return "";
+}
+
+function webOperation(op: string, item: Record<string, unknown>) {
+	const target = text(item.ref_id);
+	switch (op) {
+		case "find":
+			return `find ${JSON.stringify(text(item.pattern))} in ${target}`;
+		case "click":
+			return `click ${target} #${item.id ?? ""}`;
+		case "open":
+			return `open ${target}${item.lineno == null ? "" : `:${item.lineno}`}`;
+		case "screenshot":
+			return `screenshot ${target}${typeof item.pageno === "number" ? ` p.${item.pageno + 1}` : ""}`;
+		default:
+			return `${op.replaceAll("_", " ")} ${text(item.q ?? item.location ?? item.ticker ?? item.utc_offset ?? item.team ?? item.league)}`.trim();
+	}
 }
 
 function title(name: string, subject: unknown, theme: Theme) {
@@ -251,12 +277,16 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 					if (name === "write_stdin")
 						return new Text(
 							title(
-								name,
-								[args.session_id, args.chars && JSON.stringify(args.chars)]
-									.filter((v) => v !== undefined && v !== "")
-									.join(" "),
+								"terminal",
+								args.session_id === undefined ? "" : `#${args.session_id}`,
 								theme,
-							),
+							) +
+								theme.fg(
+									"muted",
+									typeof args.chars === "string" && args.chars
+										? ` ← ${JSON.stringify(args.chars)}`
+										: "  wait",
+								),
 							0,
 							0,
 						);
@@ -266,25 +296,69 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 						timeout:
 							typeof timeoutMs === "number" ? timeoutMs / 1000 : undefined,
 					};
-					if (!args.workdir) return renderCall(shellArgs, theme, ctx);
+					const notes = [pathLabel(args.workdir, ctx.cwd)];
+					if (name === "exec_command" && ctx.expanded) {
+						if (args.tty === true) notes.push("PTY");
+						if (typeof args.yield_time_ms === "number")
+							notes.push(`yield ${args.yield_time_ms} ms`);
+					}
+					const call = renderCall(shellArgs, theme, {
+						...ctx,
+						lastComponent:
+							ctx.lastComponent instanceof Container
+								? undefined
+								: ctx.lastComponent,
+					});
+					const note = notes.filter(Boolean).join(", ");
+					if (!note) return call;
 					const group = new Container();
-					group.addChild(
-						renderCall(shellArgs, theme, { ...ctx, lastComponent: undefined }),
-					);
-					group.addChild(
-						new Text(theme.fg("dim", pathLabel(args.workdir, ctx.cwd)), 0, 0),
-					);
+					group.addChild(call);
+					group.addChild(new Text(theme.fg("dim", note), 0, 0));
 					return group;
 				},
 				renderResult(result, options, theme, ctx) {
-					if (
-						(name === "exec_command" || name === "write_stdin") &&
-						!options.isPartial &&
-						!options.expanded
-					) {
-						result = displayOutput(result, codexOutput);
+					if (name !== "exec_command" && name !== "write_stdin")
+						return renderResult(result, options, theme, ctx);
+					const details = argumentsOf(result.details);
+					const lines = [];
+					if (name === "write_stdin" && typeof details.command === "string")
+						lines.push(theme.fg("toolTitle", `$ ${text(details.command)}`));
+					const first = result.content[0];
+					const status =
+						!options.isPartial && first?.type === "text"
+							? commandOutput(first.text)
+							: undefined;
+					if (status && !options.expanded) {
+						let body = status.output;
+						if (status.exitCode === 0 && Array.isArray(details.actions)) {
+							const actions = details.actions
+								.map((a) => commandAction(a, ctx.cwd))
+								.filter(Boolean);
+							if (actions.length) body = actions.join("\n");
+						}
+						result = displayOutput(result, () => body);
+						if (status.sessionId)
+							lines.push(
+								theme.fg("accent", `Terminal #${status.sessionId} running`),
+							);
+						else if (status.exitCode || name === "write_stdin")
+							lines.push(
+								theme.fg(
+									ctx.isError ? "error" : "muted",
+									`Exited (${status.exitCode})`,
+								),
+							);
 					}
-					return renderResult(result, options, theme, ctx);
+					if (!lines.length) return renderResult(result, options, theme, ctx);
+					const group = new Container();
+					group.addChild(new Text(lines.join("\n"), 0, 0));
+					group.addChild(
+						renderResult(result, options, theme, {
+							...ctx,
+							lastComponent: undefined,
+						}),
+					);
+					return group;
 				},
 			};
 		}
@@ -342,11 +416,7 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 					if (name === "web_run") {
 						const operations = Object.entries(args).flatMap(([op, items]) =>
 							Array.isArray(items)
-								? items
-										.filter(record)
-										.map((item) =>
-											`${op} ${item.q ?? item.ref_id ?? ""}`.trim(),
-										)
+								? items.filter(record).map((item) => webOperation(op, item))
 								: [],
 						);
 						return new Text(
@@ -366,6 +436,21 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 					return new Text(title(name, subject, theme) + prompt, 0, 0);
 				},
 				renderResult(result, options, theme, ctx) {
+					if (
+						name === "web_run" &&
+						!options.expanded &&
+						!ctx.isError &&
+						record(result.details) &&
+						Array.isArray(result.details.results) &&
+						record(ctx.args) &&
+						(ctx.args.search_query ||
+							ctx.args.image_query ||
+							ctx.args.literature_search_query)
+					) {
+						const count = result.details.results.length;
+						if (count > 1)
+							return new Text(theme.fg("muted", `${count} results`), 0, 0);
+					}
 					const output = preview(outputText(result), options.expanded, theme);
 					return ctx.isError
 						? new Text(theme.fg("error", output), 0, 0)
