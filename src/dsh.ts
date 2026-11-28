@@ -58,6 +58,7 @@ function start(
 			name: tool.name,
 			description: tool.description,
 			parameters: tool.parameters,
+			outputSchema: tool.outputSchema,
 			category: tool.category,
 			async call(args, signal, context) {
 				const token = randomUUID();

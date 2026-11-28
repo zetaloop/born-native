@@ -148,10 +148,22 @@ export function apply(ctx) {
 						});
 						try {
 							if (method === "tools/list")
-								return ctx.tools.schemas(agent, toolSet).flatMap((tool) => {
-									const category = categories.get(tool.name);
-									return category ? [{ ...tool, category }] : [];
-								});
+								return ctx.tools
+									.definitions(agent, toolSet)
+									.flatMap(({ name, description, parameters, output }) => {
+										const category = categories.get(name);
+										return category
+											? [
+													{
+														name,
+														description,
+														parameters,
+														outputSchema: output.schema,
+														category,
+													},
+												]
+											: [];
+									});
 							if (method !== "tools/call" || !categories.has(params.name))
 								throw new Error(`Unknown tool: ${params.name}`);
 							agent.session.append("turn/start", { turn: id });
