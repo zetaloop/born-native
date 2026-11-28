@@ -13,7 +13,7 @@ import {
 	type Settings,
 	selections,
 } from "./settings.ts";
-import type { NativeTool, Source } from "./source.ts";
+import type { ConversationText, NativeTool, Source } from "./source.ts";
 
 const builtins: Record<Category, readonly string[]> = {
 	edit: ["read", "write", "edit"],
@@ -61,6 +61,28 @@ function definition(tool: NativeTool, cwd: string): ToolDefinition {
 								.filter((b) => b.type === "text")
 								.map((b) => b.text)
 								.join("\n");
+				},
+				searchHistory() {
+					const history: ConversationText[] = [];
+					let users = 0;
+					for (const entry of ctx.sessionManager.getBranch().reverse()) {
+						if (entry.type !== "message") continue;
+						const { role } = entry.message;
+						if (role !== "user" && role !== "assistant") continue;
+						const { content } = entry.message;
+						if (role === "assistant" && !users) continue;
+						const text =
+							typeof content === "string"
+								? content
+								: content
+										.filter((b) => b.type === "text")
+										.map((b) => b.text)
+										.join("\n");
+						if (!text) continue;
+						history.unshift({ role, text });
+						if (role === "user" && ++users === 2) break;
+					}
+					return history;
 				},
 			});
 			return { ...result, details: result.details };
@@ -136,7 +158,15 @@ async function discover(
 			);
 		for (const tool of found) selected.add(tool);
 	}
-	return { source, selected };
+	// Pi declares flat function names, including on providers that disallow dots.
+	return {
+		source,
+		selected: Array.from(selected, (tool) =>
+			tool.name.includes(".")
+				? { ...tool, name: tool.name.replaceAll(".", "_") }
+				: tool,
+		),
+	};
 }
 
 export function registerSources(

@@ -17,6 +17,10 @@ export interface Result {
 	details?: unknown;
 }
 export type Confirm = (title: string, message: string) => Promise<boolean>;
+export interface ConversationText {
+	role: "user" | "assistant";
+	text: string;
+}
 export interface NativeTool {
 	category: Category;
 	name: string;
@@ -27,7 +31,11 @@ export interface NativeTool {
 	call(
 		args: Record<string, unknown>,
 		signal?: AbortSignal,
-		context?: { confirm?: Confirm; userText?: () => string | undefined },
+		context?: {
+			confirm?: Confirm;
+			userText?: () => string | undefined;
+			searchHistory?: () => ConversationText[];
+		},
 	): Promise<Result>;
 }
 export interface Source {

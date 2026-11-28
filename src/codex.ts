@@ -3,9 +3,16 @@ import { mkdtempDisposable, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import spawn from "cross-spawn";
+import { searchRoute } from "./codex-search.ts";
 import { localEndpoint } from "./endpoint.ts";
 import { record, type Settings } from "./settings.ts";
-import type { Confirm, NativeTool, Result, Source } from "./source.ts";
+import type {
+	Confirm,
+	ConversationText,
+	NativeTool,
+	Result,
+	Source,
+} from "./source.ts";
 import { Stdio } from "./stdio.ts";
 
 interface Invocation {
@@ -14,7 +21,9 @@ interface Invocation {
 	sent?: boolean;
 	result?: Result;
 	changes?: unknown[];
+	searchResults?: unknown[];
 	failed?: boolean;
+	history?: ConversationText[];
 	confirm?: Confirm;
 	done: PromiseWithResolvers<void>;
 }
@@ -22,11 +31,12 @@ interface Invocation {
 const toolCategories = {
 	apply_patch: "edit",
 	view_image: "edit",
+	"web.run": "search",
 	exec_command: "shell",
 	write_stdin: "shell",
 } as const;
 
-async function start(cwd: string, settings: Settings) {
+async function start(cwd: string, settings: Settings, search: boolean) {
 	const directory = await mkdtempDisposable(
 		join(tmpdir(), "born-native-codex-"),
 	);
@@ -36,60 +46,96 @@ async function start(cwd: string, settings: Settings) {
 	let declarations: NativeTool[] = [];
 	let queue: Promise<unknown> = Promise.resolve();
 	let closed = false;
-	const endpoint = await localEndpoint((path, body) => {
-		if (path !== "/v1/responses" || !active)
+	let route: Awaited<ReturnType<typeof searchRoute>> | undefined;
+	const endpoint = await localEndpoint(async (path, body, headers, signal) => {
+		const pathname = path.split("?")[0];
+		if (
+			pathname === "/v1/alpha/search" &&
+			route &&
+			active?.item?.namespace === "web"
+		) {
+			// The private thread also contains our tool-discovery and dispatch turns.
+			// Only the consumer's messages belong in the search request.
+			const users =
+				active.history?.filter((m) => m.role === "user").length ?? 0;
+			if (!users) body.input = null;
+			else if (users === 1 && Array.isArray(body.input))
+				body.input = body.input.slice(
+					body.input.findLastIndex((m) => m.role === "user"),
+				);
+			return route.forward(path, body, headers, signal);
+		}
+		if (pathname !== "/v1/responses" || !active)
 			throw new Error(`Unexpected Codex request: ${path}`);
 		if (!declarations.length && Array.isArray(body.tools)) {
-			declarations = body.tools.filter(record).flatMap((spec) => {
-				if (
-					typeof spec.name !== "string" ||
-					!Object.hasOwn(toolCategories, spec.name) ||
-					typeof spec.description !== "string"
+			declarations = body.tools
+				.filter(record)
+				.flatMap((spec) =>
+					spec.type === "namespace" &&
+					spec.name === "web" &&
+					Array.isArray(spec.tools)
+						? spec.tools
+								.filter(record)
+								.map((fn) => ({ ...fn, namespace: "web" }))
+						: [spec],
 				)
-					return [];
-				const name = spec.name as keyof typeof toolCategories;
-				const custom = spec.type === "custom";
-				const grammar =
-					record(spec.format) && typeof spec.format.definition === "string"
-						? spec.format.definition
-						: undefined;
-				if ((custom && !grammar) || (!custom && !record(spec.parameters)))
-					return [];
-				return [
-					{
-						name,
-						category: toolCategories[name],
-						description: spec.description,
-						parameters: custom
-							? {
-									type: "object",
-									properties: { input: { type: "string" } },
-									required: ["input"],
-								}
-							: (spec.parameters as object),
-						...(grammar && { grammar }),
-						call(args, signal, context) {
-							const input =
-								name === "exec_command" &&
-								settings.shell &&
-								args.shell === undefined
-									? { ...args, shell: settings.shell }
-									: args;
-							return enqueue(
-								custom
-									? { type: "custom_tool_call", name, input: args.input }
-									: {
-											type: "function_call",
-											name,
-											arguments: JSON.stringify(input),
-										},
-								signal,
-								context?.confirm,
-							);
-						},
-					} satisfies NativeTool,
-				];
-			});
+				.flatMap((spec: Record<string, unknown>) => {
+					const qualified = spec.namespace
+						? `${spec.namespace}.${spec.name}`
+						: spec.name;
+					if (
+						typeof qualified !== "string" ||
+						!Object.hasOwn(toolCategories, qualified) ||
+						typeof spec.description !== "string"
+					)
+						return [];
+					const name = qualified as keyof typeof toolCategories;
+					const custom = spec.type === "custom";
+					const grammar =
+						record(spec.format) && typeof spec.format.definition === "string"
+							? spec.format.definition
+							: undefined;
+					if ((custom && !grammar) || (!custom && !record(spec.parameters)))
+						return [];
+					return [
+						{
+							name,
+							category: toolCategories[name],
+							description: spec.description,
+							parameters: custom
+								? {
+										type: "object",
+										properties: { input: { type: "string" } },
+										required: ["input"],
+									}
+								: (spec.parameters as object),
+							...(grammar && { grammar }),
+							call(args, signal, context) {
+								const input =
+									name === "exec_command" &&
+									settings.shell &&
+									args.shell === undefined
+										? { ...args, shell: settings.shell }
+										: args;
+								return enqueue(
+									custom
+										? { type: "custom_tool_call", name, input: args.input }
+										: {
+												type: "function_call",
+												name: spec.name,
+												...(spec.namespace
+													? { namespace: spec.namespace }
+													: {}),
+												arguments: JSON.stringify(input),
+											},
+									signal,
+									context?.confirm,
+									name === "web.run" ? context?.searchHistory?.() : undefined,
+								);
+							},
+						} satisfies NativeTool,
+					];
+				});
 		}
 		let item: Record<string, unknown> = {
 			type: "message",
@@ -136,6 +182,8 @@ async function start(cwd: string, settings: Settings) {
 						throw new Error("Unexpected Codex tool content");
 					}),
 				};
+			if (active.item.namespace === "web")
+				active.failed = typeof output === "string";
 		}
 		const id = `resp_${randomUUID()}`;
 		const events = [
@@ -158,6 +206,7 @@ async function start(cwd: string, settings: Settings) {
 		item?: Record<string, unknown>,
 		signal?: AbortSignal,
 		confirm?: Confirm,
+		history?: ConversationText[],
 	): Promise<Result> {
 		signal?.throwIfAborted();
 		if (!rpc || closed) throw new Error("Codex session is closed");
@@ -167,6 +216,7 @@ async function start(cwd: string, settings: Settings) {
 			failed: item?.name === "apply_patch",
 			...(item && { item }),
 			...(confirm && { confirm }),
+			...(history && { history }),
 		};
 		active = call;
 		// The process can exit before the turn/start response arrives.
@@ -179,12 +229,28 @@ async function start(cwd: string, settings: Settings) {
 					.catch(() => {});
 		};
 		try {
+			if (history && history.length > 1)
+				await rpc.request("thread/inject_items", {
+					threadId,
+					items: history.slice(0, -1).map((m) => ({
+						type: "message",
+						role: m.role,
+						content: [
+							{
+								type: m.role === "user" ? "input_text" : "output_text",
+								text: m.text,
+							},
+						],
+					})),
+				});
 			const started = await rpc.request("turn/start", {
 				threadId,
 				input: [
 					{
 						type: "text",
-						text: item ? `Call ${item.name}.` : "List available tools.",
+						text:
+							history?.at(-1)?.text ??
+							(item ? `Call ${item.name}.` : "List available tools."),
 					},
 				],
 			});
@@ -198,6 +264,7 @@ async function start(cwd: string, settings: Settings) {
 			return {
 				...(call.result ?? { content: [] }),
 				...(call.changes && { details: { changes: call.changes } }),
+				...(call.searchResults && { details: { results: call.searchResults } }),
 				...(call.failed && { isError: true }),
 			};
 		} finally {
@@ -209,8 +276,9 @@ async function start(cwd: string, settings: Settings) {
 		item: Record<string, unknown>,
 		signal?: AbortSignal,
 		confirm?: Confirm,
+		history?: ConversationText[],
 	) {
-		const next = queue.then(() => turn(item, signal, confirm));
+		const next = queue.then(() => turn(item, signal, confirm, history));
 		queue = next.catch(() => {});
 		return next;
 	}
@@ -227,6 +295,14 @@ async function start(cwd: string, settings: Settings) {
 							: `Codex turn ${params.turn.status}`,
 					),
 				);
+		} else if (
+			message.method === "item/completed" &&
+			item.type === "webSearch" &&
+			active &&
+			item.id === active.id &&
+			Array.isArray(item.results)
+		) {
+			active.searchResults = item.results;
 		} else if (
 			message.method === "item/completed" &&
 			item.type === "fileChange"
@@ -294,47 +370,19 @@ async function start(cwd: string, settings: Settings) {
 		if (catalog.error || catalog.status !== 0)
 			throw catalog.error ?? new Error(catalog.stderr);
 		const bundled: unknown = JSON.parse(catalog.stdout);
-		const model =
-			record(bundled) && Array.isArray(bundled.models)
-				? bundled.models.find(
-						(m) =>
-							m.apply_patch_tool_type === "freeform" &&
-							m.shell_type === "unified_exec",
-					)
-				: undefined;
-		if (!model)
-			throw new Error(
-				"Codex has no local tool catalog with Unified Exec and apply_patch",
-			);
+		const models =
+			record(bundled) && Array.isArray(bundled.models) ? bundled.models : [];
 		// Ask Codex to declare its native tools directly to our local Responses endpoint.
 		const path = join(directory.path, "models.json");
-		await writeFile(
-			path,
-			JSON.stringify({
-				models: [
-					{
-						...model,
-						slug: "born-native",
-						tool_mode: "direct",
-						use_responses_lite: false,
-					},
-				],
-			}),
-		);
-		const provider = `model_providers.born_native={name="Born Native",base_url="${endpoint.url}/v1",wire_api="responses",requires_openai_auth=false,supports_websockets=false}`;
+		const provider = {
+			name: "Born Native",
+			base_url: `${endpoint.url}/v1`,
+			wire_api: "responses",
+			requires_openai_auth: false,
+		};
 		rpc = new Stdio(
 			"codex",
-			[
-				"-c",
-				provider,
-				"-c",
-				'model_provider="born_native"',
-				"-c",
-				'model="born-native"',
-				"-c",
-				`model_catalog_json=${JSON.stringify(path)}`,
-				"app-server",
-			],
+			["app-server"],
 			{ cwd },
 			(message) => {
 				void respond(message).catch((error) => active?.done.reject(error));
@@ -346,7 +394,43 @@ async function start(cwd: string, settings: Settings) {
 			capabilities: { experimentalApi: true },
 		});
 		rpc.send({ method: "initialized" });
-		const started = await rpc.request("thread/start", { ephemeral: true, cwd });
+		if (search) route = await searchRoute(rpc, cwd, provider.base_url);
+		const sourceModel = route?.model;
+		const model =
+			(sourceModel && models.find((m) => m.slug === sourceModel)) ||
+			models.find(
+				(m) =>
+					m.apply_patch_tool_type === "freeform" &&
+					m.shell_type === "unified_exec",
+			);
+		if (!model)
+			throw new Error("Missing Codex tool model in the local catalog");
+		const slug = route ? (route.model ?? model.slug) : "born-native";
+		await writeFile(
+			path,
+			JSON.stringify({
+				models: [
+					{
+						...model,
+						slug,
+						tool_mode: "direct",
+						use_responses_lite: false,
+					},
+				],
+			}),
+		);
+		const started = await rpc.request("thread/start", {
+			ephemeral: true,
+			cwd,
+			model: slug,
+			modelProvider: route?.provider ?? "born_native",
+			config: {
+				model_catalog_json: path,
+				...(route
+					? { ...route.threadConfig, "features.standalone_web_search": true }
+					: { "model_providers.born_native": provider }),
+			},
+		});
 		if (
 			!record(started) ||
 			!record(started.thread) ||
@@ -364,17 +448,37 @@ async function start(cwd: string, settings: Settings) {
 }
 
 export function codex(settings: Settings): Source {
-	let session: ReturnType<typeof start> | undefined;
+	const sessions = new Map<boolean, ReturnType<typeof start>>();
 	return {
-		async tools(cwd) {
-			session ??= start(cwd, settings).catch((error) => {
-				session = undefined;
-				throw error;
-			});
-			return (await session).tools;
+		async tools(cwd, choices) {
+			const groups = new Set(
+				choices.map((choice) => choice.category === "search"),
+			);
+			return (
+				await Promise.all(
+					Array.from(groups, async (search) => {
+						let session = sessions.get(search);
+						if (!session) {
+							session = start(cwd, settings, search).catch((error) => {
+								sessions.delete(search);
+								throw error;
+							});
+							sessions.set(search, session);
+						}
+						return (await session).tools.filter(
+							(t) => (t.category === "search") === search,
+						);
+					}),
+				)
+			).flat();
 		},
 		async close() {
-			await (await session)?.close();
+			await Promise.all(
+				Array.from(sessions.values(), async (session) =>
+					(await session).close(),
+				),
+			);
+			sessions.clear();
 		},
 	};
 }

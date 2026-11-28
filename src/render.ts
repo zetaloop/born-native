@@ -331,12 +331,29 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 				},
 			};
 		case "web_search":
+		case "web_run":
 		case "WebSearch":
 		case "web_fetch":
 		case "WebFetch":
 			return {
 				renderCall(raw, theme, ctx) {
 					const args = argumentsOf(raw);
+					if (name === "web_run") {
+						const operations = Object.entries(args).flatMap(([op, items]) =>
+							Array.isArray(items)
+								? items
+										.filter(record)
+										.map((item) =>
+											`${op} ${item.q ?? item.ref_id ?? ""}`.trim(),
+										)
+								: [],
+						);
+						return new Text(
+							title("web.run", operations.join(", "), theme),
+							0,
+							0,
+						);
+					}
 					const subject =
 						args.url ??
 						args.query ??
