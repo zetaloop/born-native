@@ -46,6 +46,6 @@ An explicit `pi` selection uses the Pi SDK and its file and shell settings in ev
 
 `codemode: "pi"` selects Pi’s JavaScript `codemode` tool. Programs call the tools admitted by the consumer. Pi’s `only` mode exposes ordinary tools inside programs; its default mode also exposes them directly.
 
-In DeepSeek Harness, selections apply to the agent’s direct tools or its PTC bindings, according to the active preset. Source processes inherit the same filtered environment as DSH stdio tools. A selected `dsh` source also receives the agent’s sandbox mode.
+In DeepSeek Harness, selections apply to the agent’s direct tools or its PTC bindings, according to the active preset. In a PTC preset, selecting another Code Mode replaces `run_code`; ordinary tools remain available only inside programs. Source processes inherit the same filtered environment as DSH stdio tools. A selected `dsh` source also receives the agent’s sandbox mode.
 
 In OpenCode, selections apply to direct model calls. OpenCode's own `execute` programs keep their native tool catalog. Imported tools run in the session's location directory and use permission actions named `born_native_<source>_<tool>`.
