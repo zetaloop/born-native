@@ -18,6 +18,7 @@ import { commandOutput } from "./codex-output.ts";
 import {
 	commandAction,
 	compactSummary,
+	fileChanges,
 	nativeDetails,
 	pathLabel,
 	shellDisplay,
@@ -148,7 +149,7 @@ function patchFiles(
 	if (Array.isArray(details.structuredPatch))
 		return patchHunks(details.structuredPatch, theme, expanded);
 	if (
-		typeof details.oldText === "string" &&
+		(typeof details.oldText === "string" || details.oldText === null) &&
 		typeof details.newText === "string"
 	)
 		return [
@@ -484,15 +485,16 @@ function renderers(name: string, cwd: string): ToolRenderers {
 					return new Text(value, 0, 0);
 				},
 				renderResult(result, options, theme, ctx) {
+					const args = argumentsOf(ctx.args);
+					const data = nativeDetails(result);
 					const lines = !ctx.isError
 						? patchFiles(
-								nativeDetails(result),
+								name === "NotebookEdit" ? fileChanges(data, args)[0] : data,
 								theme,
 								ctx.cwd,
 								options.expanded,
 							)
 						: [];
-					const args = argumentsOf(ctx.args);
 					if (
 						name === "Edit" &&
 						!lines.length &&

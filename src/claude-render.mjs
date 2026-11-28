@@ -33,7 +33,7 @@ function displayFields(name, data) {
 		case "Edit":
 			return { structuredPatch: data.structuredPatch };
 		case "NotebookEdit":
-			return { oldText: data.old_source, newText: data.new_source };
+			return { oldText: data.old_source ?? null };
 		case "Write":
 			return {
 				type: data.type,

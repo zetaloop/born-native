@@ -284,8 +284,17 @@ export function fileChanges(
 				typeof d.newText === "string" &&
 				(d.oldText === null || typeof d.oldText === "string"),
 		);
-	if (typeof data.oldText === "string" && typeof data.newText === "string")
-		return [{ path, oldText: data.oldText, newText: data.newText }];
+	if (
+		(typeof data.oldText === "string" || data.oldText === null) &&
+		typeof args.new_source === "string"
+	)
+		return [
+			{
+				path,
+				oldText: data.oldText,
+				newText: args.edit_mode === "delete" ? "" : args.new_source,
+			},
+		];
 	if (data.type === "create" && typeof args.content === "string")
 		return [{ path, oldText: null, newText: args.content }];
 	return [];

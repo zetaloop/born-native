@@ -66,7 +66,19 @@ window.__ModuleLoader__.load({
 					: "";
 			const error = block.isError;
 			const exit = view?.terminal?.exitCode;
-			const diffs = block.meta?.diffs;
+			const diffs = useMemo(() => {
+				if (view && Object.hasOwn(view, "oldText")) {
+					const newText =
+						toolName === "Write"
+							? args.text("content")
+							: args.text("edit_mode") === "delete"
+								? ""
+								: args.text("new_source");
+					if (newText !== undefined)
+						return [{ path: view.filePath, oldText: view.oldText, newText }];
+				}
+				return block.meta?.diffs;
+			}, [view, args, toolName, block.meta]);
 			const totals = useMemo(
 				() => (diffs?.length ? ui.diffTotals(diffs) : undefined),
 				[diffs],
@@ -142,9 +154,9 @@ window.__ModuleLoader__.load({
 						loadImage,
 						align: "start",
 					});
-				else if (!error && block.meta?.diffs?.length)
+				else if (!error && diffs?.length)
 					body = h(ui.DiffBlock, {
-						diffs: block.meta.diffs,
+						diffs,
 						labels: labels(t, "diff"),
 					});
 				else if (view?.read && !error) {

@@ -71,7 +71,14 @@ export function presentation(tool, args, result, cwd) {
 	if (category === "edit") {
 		if (file) row.filePath = file;
 		if (!result.isError) {
-			const diffs = fileChanges(data, args).flatMap(fileDiffs);
+			const changes = fileChanges(data, args);
+			if (
+				changes.length &&
+				(name === "NotebookEdit" ||
+					(name === "Write" && data.type === "create"))
+			)
+				return { bornNative: { ...row, oldText: changes[0].oldText } };
+			const diffs = changes.flatMap(fileDiffs);
 			if (diffs.length) return { diffs, bornNative: row };
 			if (
 				name === "Read" &&
