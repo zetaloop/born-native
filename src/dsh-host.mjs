@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { isDeepStrictEqual } from "node:util";
 import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
 import { presentation } from "./dsh-display.mjs";
 import { readSettings } from "./settings.ts";
@@ -42,13 +43,18 @@ function attach(ctx, service, config) {
 		routes = new WeakMap();
 	const agents = new Map();
 	const failures = new WeakMap();
+	const projections = new WeakMap();
 
 	// Use the Host's image admission, attachment store and PTC output contract.
 	const host = createRequire(process.argv[1]);
 	const { createMcpToolDefinition } = host("@deepseek-ai/dsh-mcp-client");
 	const { scrubbedParentEnv } = host("@deepseek-ai/dsh-subprocess");
-	function definition({ name, description, parameters, outputSchema }, cwd) {
+	function definition(
+		{ name, description, parameters, outputSchema, project },
+		cwd,
+	) {
 		const views = new WeakMap();
+		const replacements = new WeakMap();
 		const definition = createMcpToolDefinition(ctx, {
 			name,
 			rawName: name,
@@ -64,20 +70,32 @@ function attach(ctx, service, config) {
 							.deriveMessages()
 							.filter((m) => m.role !== "user" || m.source.kind === "user"),
 					);
-				const result = await tool.call(args, exec.signal, {
-					searchHistory: history,
-					userText: () => history().at(-1)?.text,
-					confirm: async (title, message) =>
-						(await ctx.get("approval")?.request({
-							agent: exec.agent,
-							callId: exec.callId,
-							toolName: name,
-							reason: `${title}\n${message}`,
-							signal: exec.signal,
-						})) === "allowed-once",
-				});
+				const result = replacements.has(exec)
+					? await tool.project(args, replacements.get(exec), exec.signal)
+					: await tool.call(args, exec.signal, {
+							searchHistory: history,
+							userText: () => history().at(-1)?.text,
+							confirm: async (title, message) =>
+								(await ctx.get("approval")?.request({
+									agent: exec.agent,
+									callId: exec.callId,
+									toolName: name,
+									reason: `${title}\n${message}`,
+									signal: exec.signal,
+								})) === "allowed-once",
+						});
 				const meta = presentation(tool, args, result, cwd);
-				if (result.isError) failures.set(exec, meta);
+				if (result.isError)
+					failures.set(exec, {
+						...(meta != null && { meta }),
+						...(project &&
+							result.error && {
+								error: result.error,
+								...(result.content.every((b) => b.type === "text") && {
+									content: result.content,
+								}),
+							}),
+					});
 				else views.set(args, meta);
 				return {
 					content: result.content,
@@ -93,6 +111,55 @@ function attach(ctx, service, config) {
 			views.delete(args);
 			return meta ?? null;
 		};
+		if (project) {
+			const prepared = new WeakMap();
+			const execute = async (args, exec) => {
+				const envelope = await definition.execute(args, exec);
+				const value = envelope.structuredContent;
+				const content =
+					definition.projectContent(exec, {
+						isError: false,
+						value: envelope,
+						content: definition.output.render(args, envelope),
+					}) ?? envelope.content;
+				prepared.set(args, {
+					value,
+					content,
+					meta: definition.output.presentationMeta(args, envelope),
+				});
+				return value;
+			};
+			const native = {
+				name,
+				description,
+				parameters,
+				execute,
+				output: {
+					schema: outputSchema,
+					render(args, value) {
+						const ready = prepared.get(args);
+						if (!ready || !isDeepStrictEqual(ready.value, value))
+							throw new Error(`Missing source projection for ${name}`);
+						return ready.content;
+					},
+					presentationMeta(args) {
+						return prepared.get(args).meta;
+					},
+				},
+			};
+			// DSH renders synchronously. Prepare a host policy's replacement with the source's own renderer.
+			projections.set(native, async (exec, value) => {
+				if (isDeepStrictEqual(prepared.get(exec.arguments)?.value, value))
+					return;
+				replacements.set(exec, value);
+				try {
+					await execute(exec.arguments, exec);
+				} finally {
+					replacements.delete(exec);
+				}
+			});
+			return native;
+		}
 		return definition;
 	}
 
@@ -218,11 +285,34 @@ function attach(ctx, service, config) {
 			);
 	}
 	return ctx.effect(() => {
-		const unwatch = ctx.on("tools/execute", async (exec, next) => {
-			const result = await next();
-			const meta = failures.get(exec);
-			return result.isError && meta ? { ...result, meta } : result;
-		});
+		function project(exec, value) {
+			const tool = exec.toolSet?.view(exec.agent).get(exec.name);
+			return projections.get(tool)?.(exec, value);
+		}
+		const unwatch = ctx.on(
+			"tools/execute",
+			async (exec, next) => {
+				const result = await next();
+				if (!result.isError) await project(exec, result.value);
+				const failure = failures.get(exec);
+				return result.isError &&
+					result.error?.info?.code === "MCP_TOOL_ERROR" &&
+					failure
+					? { ...result, ...failure }
+					: result;
+			},
+			{ prepend: true },
+		);
+		const unproject = ctx.on(
+			"tools/post-execute",
+			async (exec, _result, next) => {
+				const decision = await next();
+				if (decision.kind === "accept" && Object.hasOwn(decision, "value"))
+					await project(exec, decision.value);
+				return decision;
+			},
+			{ prepend: true },
+		);
 		const unlisten = ctx.on("agent/disposed", ({ agent }) => close(agent));
 		const prevRegister = Object.getOwnPropertyDescriptor(service, "register");
 		const prevResolve = Object.getOwnPropertyDescriptor(service, "resolve");
@@ -230,6 +320,7 @@ function attach(ctx, service, config) {
 		service.resolve = select;
 		return async () => {
 			unwatch();
+			unproject();
 			unlisten();
 			if (service.register === track) {
 				if (prevRegister)

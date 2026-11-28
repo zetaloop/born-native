@@ -164,8 +164,25 @@ export function apply(ctx) {
 												]
 											: [];
 									});
-							if (method !== "tools/call" || !categories.has(params.name))
+							if (!categories.has(params.name))
 								throw new Error(`Unknown tool: ${params.name}`);
+							const tool = ctx.tools.get(params.name, agent, toolSet);
+							if (!tool) throw new Error(`Unavailable tool: ${params.name}`);
+							if (method === "tools/project") {
+								const { output } = tool;
+								return {
+									content: await contentBlocks(
+										output.render(params.arguments, params.value),
+										signal,
+									),
+									details: output.presentationMeta?.(
+										params.arguments,
+										params.value,
+									),
+								};
+							}
+							if (method !== "tools/call")
+								throw new Error(`Unknown method: ${method}`);
 							agent.session.append("turn/start", { turn: id });
 							current = params;
 							const callId = `born-native-${id}`;
@@ -203,7 +220,6 @@ export function apply(ctx) {
 								}),
 							);
 							const { result } = batch.results[0];
-							const tool = ctx.tools.get(params.name, agent, toolSet);
 							const { value } = result;
 							const meta = displayMeta(
 								tool,
@@ -236,28 +252,19 @@ export function apply(ctx) {
 								structuredContent = rest;
 							}
 							return {
-								content: await Promise.all(
+								content: await contentBlocks(
 									[
 										...result.content,
 										...batch.additionalContexts.flatMap(
 											(message) => message.content,
 										),
-									].map(async (block) => {
-										if (block.type !== "image") return block;
-										const image = await ctx.attachments.readImage(
-											block.attachment,
-											signal,
-										);
-										return {
-											type: "image",
-											data: Buffer.from(image.data).toString("base64"),
-											mimeType: image.ref.mediaType,
-										};
-									}),
+									],
+									signal,
 								),
 								isError:
 									result.isError ||
-									(categories.get(params.name) === "shell" &&
+									(!!params.display &&
+										categories.get(params.name) === "shell" &&
 										value?.kind === "foreground" &&
 										(value.timedOut === true ||
 											value.aborted === true ||
@@ -266,6 +273,7 @@ export function apply(ctx) {
 												value.exitCode !== 0))),
 								structuredContent,
 								details,
+								...(!params.display && result.error && { error: result.error }),
 								...(written && { written }),
 								...(Object.keys(shared).length && { shared }),
 							};
@@ -296,6 +304,22 @@ export function apply(ctx) {
 			} finally {
 				running.delete(id);
 			}
+		}
+		function contentBlocks(blocks, signal) {
+			return Promise.all(
+				blocks.map(async (block) => {
+					if (block.type !== "image") return block;
+					const image = await ctx.attachments.readImage(
+						block.attachment,
+						signal,
+					);
+					return {
+						type: "image",
+						data: Buffer.from(image.data).toString("base64"),
+						mimeType: image.ref.mediaType,
+					};
+				}),
+			);
 		}
 		const stop = ctx.appReady.onReady(() => {
 			void (async () => {

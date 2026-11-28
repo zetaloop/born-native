@@ -32,6 +32,11 @@ export interface NativeTool {
 	parameters: object;
 	grammar?: string;
 	outputSchema?: object;
+	project?(
+		args: Record<string, unknown>,
+		value: Json,
+		signal: AbortSignal,
+	): Promise<Result>;
 	call(
 		args: Record<string, unknown>,
 		signal?: AbortSignal,

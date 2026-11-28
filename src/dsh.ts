@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isShell, record, type Settings } from "./settings.ts";
-import type { Confirm, NativeTool, Result, Source, Update } from "./source.ts";
+import type {
+	Confirm,
+	Json,
+	NativeTool,
+	Result,
+	Source,
+	Update,
+} from "./source.ts";
 import { Stdio } from "./stdio.ts";
 
 const patch = (name: string) =>
@@ -60,6 +67,20 @@ function start(
 			parameters: tool.parameters,
 			outputSchema: tool.outputSchema,
 			category: tool.category,
+			async project(
+				args: Record<string, unknown>,
+				value: Json,
+				signal: AbortSignal,
+			) {
+				const projection = await rpc.request(
+					"tools/project",
+					{ name: tool.name, arguments: args, value },
+					signal,
+				);
+				if (!record(projection) || !Array.isArray(projection.content))
+					throw new Error(`DSH returned no projection for ${tool.name}`);
+				return { ...projection, structuredContent: value } as Result;
+			},
 			async call(args, signal, context) {
 				const token = randomUUID();
 				if (context?.confirm) prompts.set(token, context.confirm);
