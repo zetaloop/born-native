@@ -8,7 +8,7 @@ const bornNative: ExtensionFactory = (pi) =>
 	registerSources(pi, (settings) => ({
 		codex: codex(settings),
 		claude: claude(settings),
-		dsh: dsh(settings),
+		dsh: dsh(settings, process.env.DSH_PERMISSION_MODE ?? "danger-full-access"),
 	}));
 
 export default bornNative;

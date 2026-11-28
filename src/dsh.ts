@@ -5,12 +5,17 @@ import type { Confirm, NativeTool, Result, Source } from "./source.ts";
 import { Stdio } from "./stdio.ts";
 
 const patch = (name: string) => fileURLToPath(new URL(name, import.meta.url));
-function start(cwd: string, shells: ("bash" | "pwsh")[]) {
+function start(
+	cwd: string,
+	shells: ("bash" | "pwsh")[],
+	permissionMode: string,
+) {
 	const args = ["acp", "--patch", patch("dsh.patch.yml")];
 	for (const shell of shells)
 		args.push("--patch", patch(`dsh-${shell}.patch.yml`));
 	const prompts = new Map<string, Confirm>();
-	const rpc = new Stdio("dsh", args, { cwd }, (message) => {
+	const env = { ...process.env, DSH_PERMISSION_MODE: permissionMode };
+	const rpc = new Stdio("dsh", args, { cwd, env }, (message) => {
 		if (message.method !== "approval" || !record(message.params)) return;
 		const { token, reason, command } = message.params;
 		const confirm = prompts.get(String(token));
@@ -65,7 +70,7 @@ function start(cwd: string, shells: ("bash" | "pwsh")[]) {
 	}
 	return { list, close: () => rpc.close() };
 }
-export function dsh(settings: Settings): Source {
+export function dsh(settings: Settings, permissionMode: string): Source {
 	const sessions = new Map<string, ReturnType<typeof start>>();
 	return {
 		async tools(cwd, choices) {
@@ -80,7 +85,7 @@ export function dsh(settings: Settings): Source {
 			const key = profiles.join(" ");
 			let session = sessions.get(key);
 			if (!session) {
-				session = start(cwd, profiles);
+				session = start(cwd, profiles, permissionMode);
 				sessions.set(key, session);
 			}
 			const tools = await session.list().catch(async (error) => {
