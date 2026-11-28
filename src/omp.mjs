@@ -1,4 +1,5 @@
 import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
+import { toolRenderers } from "./omp-render.mjs";
 import { readSettings } from "./settings.ts";
 
 const builtins = {
@@ -32,13 +33,14 @@ function hostSession(omp) {
 	return session;
 }
 
-function definition(tool) {
+function definition(tool, cwd) {
 	return {
 		name: tool.name,
 		label: tool.name,
 		description: tool.description,
 		parameters: tool.parameters,
 		defaultInactive: true,
+		...toolRenderers(tool, cwd),
 		loadMode: "essential",
 		...(tool.grammar && {
 			customFormat: { syntax: "lark", definition: tool.grammar },
@@ -143,7 +145,7 @@ export default async function bornNative(omp) {
 			for (const [name, tool] of plan.tools) {
 				remember(name);
 				const original = registry.get(name);
-				const def = definition(tool);
+				const def = definition(tool, cwd);
 				omp.registerTool(def);
 				const registration = omp.extension.tools.get(name);
 				const installed = registry.get(name);

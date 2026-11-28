@@ -1,5 +1,3 @@
-import { isAbsolute, relative, sep } from "node:path";
-import { stripVTControlCharacters } from "node:util";
 import {
 	createBashToolDefinition,
 	createFindToolDefinition,
@@ -17,20 +15,15 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Text } from "@earendil-works/pi-tui";
 import { commandOutput } from "./codex-output.ts";
+import {
+	commandAction,
+	compactSummary,
+	nativeDetails,
+	pathLabel,
+	text,
+	webOperation,
+} from "./display.ts";
 import { record } from "./settings.ts";
-
-function text(value: unknown): string {
-	return typeof value === "string" ? stripVTControlCharacters(value) : "";
-}
-
-function pathLabel(value: unknown, cwd: string) {
-	const path = text(value);
-	if (!isAbsolute(path)) return path;
-	const local = relative(cwd, path);
-	return local && local !== ".." && !local.startsWith(`..${sep}`)
-		? local
-		: path;
-}
 
 type Builtin =
 	| typeof createReadToolDefinition
@@ -60,98 +53,6 @@ function outputText(result: RenderResult) {
 		.map((block) => text(block.text))
 		.join("\n")
 		.trimEnd();
-}
-
-function nativeDetails(result: RenderResult) {
-	const details = argumentsOf(result.details);
-	return argumentsOf(
-		argumentsOf(details._meta)["born-native/display"] ?? details,
-	);
-}
-
-function count(n: number, one: string, many = `${one}s`) {
-	return `${n} ${n === 1 ? one : many}`;
-}
-
-function lineRange(start: unknown, length: unknown, total: unknown) {
-	if (typeof length !== "number") return;
-	if (
-		typeof total === "number" &&
-		typeof start === "number" &&
-		length > 0 &&
-		length < total
-	)
-		return length === 1
-			? `Line ${start} of ${total}`
-			: `Lines ${start}–${start + length - 1} of ${total}`;
-	return count(length, "line");
-}
-
-function compactSummary(name: string, data: Record<string, unknown>) {
-	if (data.card === "read" && Array.isArray(data.lines))
-		return lineRange(data.offset, data.lines.length, data.totalLines);
-	if (
-		name === "write" &&
-		data.operation === "create" &&
-		Array.isArray(data.diffs) &&
-		typeof data.diffs[0]?.newText === "string"
-	) {
-		const body = data.diffs[0].newText;
-		return `Wrote ${count(body ? body.replace(/\r?\n$/, "").split("\n").length : 0, "line")}`;
-	}
-	if (data.card === "search" && typeof data.total === "number")
-		return (
-			(data.shape === "paths"
-				? count(data.total, "file")
-				: count(data.total, "match", "matches")) +
-			(data.truncated ? " (truncated)" : "")
-		);
-	if (data.card === "web") {
-		if (typeof data.statusCode === "number")
-			return `HTTP ${data.statusCode}${data.truncated ? " (truncated)" : ""}`;
-		if (Array.isArray(data.sources))
-			return (
-				count(data.sources.length, "source") +
-				(data.truncated ? " (truncated)" : "")
-			);
-	}
-	switch (name) {
-		case "Read":
-			return lineRange(data.startLine, data.numLines, data.totalLines);
-		case "Write":
-			return typeof data.lines === "number"
-				? `Wrote ${count(data.lines, "line")}`
-				: undefined;
-		case "Glob": {
-			const n = data.totalMatches ?? data.numFiles;
-			if (typeof n === "number")
-				return `${data.countIsComplete === false ? "At least " : ""}${count(n, "file")}${data.truncated ? " (truncated)" : ""}`;
-			break;
-		}
-		case "Grep":
-			if (data.mode === "count" && typeof data.numMatches === "number")
-				return count(data.numMatches, "match", "matches");
-			if (data.mode === "content" && typeof data.numLines === "number")
-				return count(data.numLines, "line");
-			if (
-				data.mode === "files_with_matches" &&
-				typeof data.numFiles === "number"
-			)
-				return count(data.numFiles, "file");
-			break;
-		case "WebFetch":
-			if (typeof data.code === "number" && typeof data.bytes === "number")
-				return `Received ${formatSize(data.bytes)} (${[data.code, text(data.codeText)].filter(Boolean).join(" ")})`;
-			break;
-		case "WebSearch":
-			if (typeof data.searchCount === "number")
-				return (
-					count(data.searchCount, "search", "searches") +
-					(typeof data.durationSeconds === "number"
-						? ` in ${Math.floor(data.durationSeconds)}s`
-						: "")
-				);
-	}
 }
 
 function displayOutput(
@@ -308,34 +209,6 @@ function patchFiles(
 			preview(diff, expanded, theme, renderDiff),
 		];
 	});
-}
-
-function commandAction(action: unknown, cwd: string): string {
-	if (!record(action)) return "";
-	if (action.type === "read") return `Read ${pathLabel(action.path, cwd)}`;
-	if (action.type === "listFiles")
-		return `List ${pathLabel(action.path, cwd) || "."}`;
-	if (action.type === "search")
-		return ["Search", text(action.query), pathLabel(action.path, cwd)]
-			.filter(Boolean)
-			.join(" ");
-	return "";
-}
-
-function webOperation(op: string, item: Record<string, unknown>) {
-	const target = text(item.ref_id);
-	switch (op) {
-		case "find":
-			return `find ${JSON.stringify(text(item.pattern))} in ${target}`;
-		case "click":
-			return `click ${target} #${item.id ?? ""}`;
-		case "open":
-			return `open ${target}${item.lineno == null ? "" : `:${item.lineno}`}`;
-		case "screenshot":
-			return `screenshot ${target}${typeof item.pageno === "number" ? ` p.${item.pageno + 1}` : ""}`;
-		default:
-			return `${op.replaceAll("_", " ")} ${text(item.q ?? item.location ?? item.ticker ?? item.utc_offset ?? item.team ?? item.league)}`.trim();
-	}
 }
 
 function title(name: string, subject: unknown, theme: Theme) {
@@ -774,7 +647,7 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 		...base,
 		renderResult(result, options, theme, ctx) {
 			const data = nativeDetails(result);
-			const summary = compactSummary(name, data);
+			const summary = compactSummary(name, data, formatSize);
 			if (!summary) return render(result, options, theme, ctx);
 			if (ctx.isError || options.isPartial || options.expanded)
 				return render(result, options, theme, {
