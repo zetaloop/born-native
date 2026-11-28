@@ -182,10 +182,38 @@ export function registerSources(
 	let changes: Changes = { removed: [], added: [] };
 	const owned = new Set<ToolDefinition>();
 	let revision = 0;
+	let clearLoading: (() => void) | undefined;
 
 	async function select(ctx: ExtensionContext, provider: string | undefined) {
 		const current = ++revision;
+		clearLoading?.();
 		const plan = selections(settings, provider);
+		const pending = new Set<string>();
+		if (ctx.hasUI) {
+			let animation: NodeJS.Timeout | undefined;
+			const timer = setTimeout(() => {
+				if (!pending.size) return;
+				const frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+				let frame = 0;
+				const draw = () => {
+					ctx.ui.setStatus(
+						"born-native",
+						`${frames[frame]} Loading ${[...pending].join(", ")}…`,
+					);
+					frame = (frame + 1) % frames.length;
+				};
+				draw();
+				animation = setInterval(draw, 80);
+			}, 300);
+			clearLoading = () => {
+				clearTimeout(timer);
+				if (animation) {
+					clearInterval(animation);
+					ctx.ui.setStatus("born-native", undefined);
+				}
+				clearLoading = undefined;
+			};
+		}
 		const catalogs = await Promise.all(
 			Array.from(plan, async ([category, choices]) => {
 				const groups = Map.groupBy(
@@ -193,19 +221,26 @@ export function registerSources(
 					(c) => c.source,
 				);
 				const results = await Promise.allSettled(
-					Array.from(groups, ([source, group]) =>
-						discover(
-							source,
-							Object.hasOwn(sources, source) ? sources[source] : undefined,
-							ctx.cwd,
-							group,
-						),
-					),
+					Array.from(groups, async ([source, group]) => {
+						const label = `${source}/${category}`;
+						pending.add(label);
+						try {
+							return await discover(
+								source,
+								Object.hasOwn(sources, source) ? sources[source] : undefined,
+								ctx.cwd,
+								group,
+							);
+						} finally {
+							pending.delete(label);
+						}
+					}),
 				);
 				return { category, choices, results };
 			}),
 		);
 		if (current !== revision) return;
+		clearLoading?.();
 		if (
 			!plan.size &&
 			!owned.size &&
@@ -379,6 +414,7 @@ export function registerSources(
 	});
 	pi.on("session_shutdown", async () => {
 		revision++;
+		clearLoading?.();
 		await Promise.all(Object.values(sources).map((s) => s.close?.()));
 		sources = {};
 	});
