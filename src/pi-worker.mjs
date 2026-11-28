@@ -71,14 +71,14 @@ const send = (m) => process.stdout.write(`${JSON.stringify(m)}\n`);
 const programs = programClient(send),
 	store = new Map();
 let models;
-function codeMode(catalog = [], appendEntry) {
+function codeMode(catalog = [], appendEntry, mode) {
 	let code;
-	createCodemodeExtension()({
+	createCodemodeExtension({ mode })({
 		registerTool: (t) => {
 			code = t;
 		},
 		getAllTools: () => catalog,
-		getSettings: () => ({}),
+		getSettings: () => settings.getSettings(),
 		appendEntry,
 	});
 	return code;
@@ -108,12 +108,16 @@ async function request({ id, method, params }) {
 						parameters,
 						outputSchema,
 						constrainedSampling,
+						promptSnippet,
+						promptGuidelines,
 					}) => ({
 						name,
 						category,
 						description,
 						parameters,
 						outputSchema,
+						promptSnippet,
+						promptGuidelines,
 						grammar:
 							constrainedSampling?.type === "grammar"
 								? constrainedSampling.variants.openai_lark
@@ -121,6 +125,24 @@ async function request({ id, method, params }) {
 					}),
 				),
 			});
+			return;
+		}
+		if (method === "tools/describe") {
+			const all = params.tools,
+				byName = new Map(all.map((t) => [t.name, t])),
+				direct = new Set(params.direct);
+			const tool = codeMode(all, undefined, direct.size ? "on" : "only");
+			const loadout = {
+				declared: all.filter((t) => direct.has(t.name)),
+				callable: all,
+				registered: all,
+				getExposure: (name) =>
+					byName.get(name)?.exposure ??
+					(direct.has(name) ? "direct" : "codemode"),
+				getNamespace: (name) => byName.get(name)?.namespace,
+				getPromptGuidelines: (name) => byName.get(name)?.promptGuidelines ?? [],
+			};
+			send({ id, result: tool.prepareLoadout(loadout).descriptions });
 			return;
 		}
 		if (method !== "tools/call") throw new Error(`Unknown method: ${method}`);

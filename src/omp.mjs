@@ -82,8 +82,8 @@ export default async function bornNative(omp) {
 		owned = new Map();
 	const restoreDocs = [];
 	let queue = Promise.resolve();
-	function bindings(parentToolCallId, ctx) {
-		const tools = session.getEvalBridgeToolNames().flatMap((name) => {
+	function programTools() {
+		return session.getEvalBridgeToolNames().flatMap((name) => {
 			const t = session.getToolForEvalBridge(name);
 			return !t ||
 				name !== t.name ||
@@ -99,8 +99,10 @@ export default async function bornNative(omp) {
 						},
 					];
 		});
+	}
+	function bindings(parentToolCallId, ctx) {
 		return {
-			tools,
+			tools: programTools(),
 			store: branchStore(
 				() => ctx.sessionManager.getBranch(),
 				(type, data) => omp.appendEntry(type, data),
@@ -268,6 +270,20 @@ export default async function bornNative(omp) {
 				[...mounted].filter((n) => plan.active.has(n) && !owned.has(n)),
 				true,
 			);
+			for (const t of plan.tools.values()) {
+				if (!t.describe) continue;
+				const tools = programTools();
+				const descriptions = await t.describe(
+					tools,
+					session
+						.getActiveToolNames()
+						.filter((n) => tools.some((s) => s.name === n)),
+				);
+				for (const [n, text] of Object.entries(descriptions)) {
+					const item = owned.get(normalizeToolName(n));
+					if (item) item.registration.definition.description = text;
+				}
+			}
 		} catch (error) {
 			restore(enabled, mounted);
 			await session.setActiveToolPresentation([...enabled], [...mounted], true);

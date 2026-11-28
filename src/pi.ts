@@ -16,7 +16,7 @@ import {
 	type Settings,
 	selections,
 } from "./settings.ts";
-import type { NativeTool, Source } from "./source.ts";
+import type { NativeTool, ProgramTool, Source } from "./source.ts";
 
 const builtins: Record<Category, readonly string[]> = {
 	edit: ["read", "write", "edit"],
@@ -32,13 +32,22 @@ function definition(
 	cwd: string,
 	source: string,
 	pi: ExtensionAPI,
+	guides: Map<ToolDefinition, () => Promise<Record<string, string>>>,
 ): ToolDefinition {
-	return {
+	let callable: ProgramTool[] = [],
+		direct: string[] = [];
+	let guide: Promise<Record<string, string>> | undefined;
+	const def: ToolDefinition = {
 		...toolRenderers(tool.name, cwd, source),
 		name: tool.name,
 		label: tool.name,
 		description: tool.description,
 		parameters: tool.parameters as ToolDefinition["parameters"],
+		...(tool.promptSnippet && { promptSnippet: tool.promptSnippet }),
+		...(tool.promptGuidelines && {
+			promptGuidelines: [...tool.promptGuidelines],
+		}),
+		...(tool.namespace && { namespace: tool.namespace }),
 		...(tool.grammar && {
 			constrainedSampling: {
 				type: "grammar",
@@ -53,6 +62,21 @@ function definition(
 			exposure: "model-only" as const,
 			prepareLoadout(loadout) {
 				const only = pi.getSettings().codemode?.mode === "only";
+				guide = undefined;
+				callable = loadout.callable.map((t) => {
+					const namespace = loadout.getNamespace(t.name);
+					return {
+						...t,
+						promptGuidelines: loadout.getPromptGuidelines(t.name),
+						exposure: loadout.getExposure(t.name),
+						...(namespace && { namespace }),
+					};
+				});
+				direct = only
+					? []
+					: loadout.declared
+							.filter((t) => loadout.getExposure(t.name) === "direct")
+							.map((t) => t.name);
 				const nested = only
 					? loadout.callable
 					: loadout.callable.filter(
@@ -62,7 +86,10 @@ function definition(
 						);
 				return {
 					descriptions: {
-						[tool.name]: [tool.description, programCatalog(nested)]
+						[tool.name]: [
+							tool.description,
+							tool.describe ? "" : programCatalog(nested),
+						]
 							.filter(Boolean)
 							.join("\n\n"),
 					},
@@ -81,7 +108,9 @@ function definition(
 				display: "summary",
 				...(tool.category === "codemode" && {
 					program: {
-						tools: ctx.tools,
+						tools: ctx.tools.map(
+							(t) => callable.find((d) => d.name === t.name) ?? t,
+						),
 						store: branchStore(
 							() => ctx.sessionManager.getBranch(),
 							(type, data) => pi.appendEntry(type, data),
@@ -129,6 +158,9 @@ function definition(
 			return { ...result, details: result.details };
 		},
 	};
+	const describe = tool.describe;
+	if (describe) guides.set(def, () => (guide ??= describe(callable, direct)));
+	return def;
 }
 
 // Pi exposes registration but no inverse. Its SDK session owns the original tool registry.
@@ -202,6 +234,10 @@ export function registerSources(
 		| { session: AgentSession; configured: (name: string) => boolean }
 		| undefined;
 	const owned = new Set<ToolDefinition>();
+	const guides = new Map<
+		ToolDefinition,
+		() => Promise<Record<string, string>>
+	>();
 	let revision = 0;
 	let clearLoading: (() => void) | undefined;
 
@@ -270,9 +306,11 @@ export function registerSources(
 		clearLoading?.();
 		const baseline = new Set(pi.getActiveTools());
 		if (owned.size) {
-			for (const tool of owned)
+			for (const tool of owned) {
+				guides.delete(tool);
 				if (session.getToolDefinition(tool.name) === tool)
 					baseline.delete(tool.name);
+			}
 			unregister(session, owned);
 			owned.clear();
 		}
@@ -383,7 +421,7 @@ export function registerSources(
 			const pending = new Set<ToolDefinition>();
 			try {
 				for (const { source, tool } of group) {
-					const native = definition(tool, ctx.cwd, source, pi);
+					const native = definition(tool, ctx.cwd, source, pi, guides);
 					pending.add(native);
 					pi.registerTool(native);
 					if (session.getToolDefinition(tool.name) !== native)
@@ -393,6 +431,7 @@ export function registerSources(
 				}
 				for (const native of pending) owned.add(native);
 			} catch (error) {
+				for (const native of pending) guides.delete(native);
 				unregister(session, pending);
 				reject(
 					category,
@@ -421,10 +460,45 @@ export function registerSources(
 		await select(ctx, ctx.model);
 	});
 	pi.on("model_select", (event, ctx) => select(ctx, event.model));
+	pi.on("context_with_system", async ({ messages }) => {
+		if (!guides.size) return;
+		const declarations = new Map<string, object>();
+		for (const m of messages) {
+			if (m.role !== "system") continue;
+			for (const t of m.toolsRemoved ?? []) declarations.delete(t.name);
+			for (const t of m.toolsAdded ?? []) declarations.set(t.name, t);
+		}
+		const descriptions = new Map<object, string>();
+		for (const [def, describe] of guides) {
+			if (
+				!declarations.has(def.name) ||
+				host?.session.getToolDefinition(def.name) !== def
+			)
+				continue;
+			for (const [name, text] of Object.entries(await describe())) {
+				const t = declarations.get(name);
+				if (t) descriptions.set(t, text);
+			}
+		}
+		return {
+			messages: messages.map((m) =>
+				m.role === "system" && m.toolsAdded?.some((t) => descriptions.has(t))
+					? {
+							...m,
+							toolsAdded: m.toolsAdded.map((t) => ({
+								...t,
+								description: descriptions.get(t) ?? t.description,
+							})),
+						}
+					: m,
+			),
+		};
+	});
 	pi.on("session_tree", (_event, ctx) => select(ctx, ctx.model));
 	pi.on("session_shutdown", async () => {
 		revision++;
 		host = undefined;
+		guides.clear();
 		clearLoading?.();
 		await Promise.all(Object.values(sources).map((s) => s.close?.()));
 		sources = {};

@@ -76,73 +76,82 @@ function start(
 				(t) =>
 					t.name !== "read_image" || !lookup || model?.input.includes("image"),
 			)
-			.map((tool) => ({
-				name: tool.name,
-				description: tool.description,
-				parameters: tool.parameters,
-				outputSchema: tool.outputSchema,
-				category: tool.category,
-				async project(
-					args: Record<string, unknown>,
-					value: Json,
-					signal: AbortSignal,
-				) {
-					const projection = await rpc.request(
-						"tools/project",
-						{ name: tool.name, arguments: args, value, program },
-						signal,
-					);
-					if (!record(projection) || !Array.isArray(projection.content))
-						throw new Error(`DSH returned no projection for ${tool.name}`);
-					return { ...projection, structuredContent: value } as Result;
-				},
-				async call(args, signal, context) {
-					const token = randomUUID();
-					if (program && !context?.program)
-						throw new Error("DSH PTC needs this host's program bindings");
-					if (context?.program)
-						programs.scopes.set(token, { program: context.program, signal });
-					if (context?.confirm) prompts.set(token, context.confirm);
-					if (context?.update) updates.set(token, context.update);
-					try {
-						const result = await rpc.request(
-							"tools/call",
-							{
-								name: tool.name,
-								arguments: args,
-								token,
-								program,
-								...(context?.program && {
-									tools: programTools(context.program.tools),
-								}),
-								display: context?.display,
-								structured: context?.structured,
-								...((program || tool.name === "read_image") && { model }),
-								...(context?.update && { observe: true }),
-								...(tool.name === "web_search" && {
-									question: context?.userText?.(),
-								}),
-							},
+			.map(
+				(tool): NativeTool => ({
+					name: tool.name,
+					description: tool.description,
+					parameters: tool.parameters,
+					outputSchema: tool.outputSchema,
+					category: tool.category,
+					...(program && {
+						async describe(tools) {
+							return (await rpc.request("tools/describe", {
+								tools: programTools(tools),
+							})) as Record<string, string>;
+						},
+					}),
+					async project(
+						args: Record<string, unknown>,
+						value: Json,
+						signal: AbortSignal,
+					) {
+						const projection = await rpc.request(
+							"tools/project",
+							{ name: tool.name, arguments: args, value, program },
 							signal,
 						);
-						if (!record(result) || !Array.isArray(result.content))
-							throw new Error(`DSH returned no result for ${tool.name}`);
-						const { written, shared, ...value } = result;
-						if (record(value.structuredContent)) {
-							if (written) value.structuredContent.after = args.content;
-							if (record(shared) && record(value.details))
-								for (const [key, from] of Object.entries(shared))
-									if (typeof from === "string")
-										value.details[key] = value.structuredContent[from];
+						if (!record(projection) || !Array.isArray(projection.content))
+							throw new Error(`DSH returned no projection for ${tool.name}`);
+						return { ...projection, structuredContent: value } as Result;
+					},
+					async call(args, signal, context) {
+						const token = randomUUID();
+						if (program && !context?.program)
+							throw new Error("DSH PTC needs this host's program bindings");
+						if (context?.program)
+							programs.scopes.set(token, { program: context.program, signal });
+						if (context?.confirm) prompts.set(token, context.confirm);
+						if (context?.update) updates.set(token, context.update);
+						try {
+							const result = await rpc.request(
+								"tools/call",
+								{
+									name: tool.name,
+									arguments: args,
+									token,
+									program,
+									...(context?.program && {
+										tools: programTools(context.program.tools),
+									}),
+									display: context?.display,
+									structured: context?.structured,
+									...((program || tool.name === "read_image") && { model }),
+									...(context?.update && { observe: true }),
+									...(tool.name === "web_search" && {
+										question: context?.userText?.(),
+									}),
+								},
+								signal,
+							);
+							if (!record(result) || !Array.isArray(result.content))
+								throw new Error(`DSH returned no result for ${tool.name}`);
+							const { written, shared, ...value } = result;
+							if (record(value.structuredContent)) {
+								if (written) value.structuredContent.after = args.content;
+								if (record(shared) && record(value.details))
+									for (const [key, from] of Object.entries(shared))
+										if (typeof from === "string")
+											value.details[key] = value.structuredContent[from];
+							}
+							return value as unknown as Result;
+						} finally {
+							prompts.delete(token);
+							updates.delete(token);
+							programs.scopes.delete(token);
 						}
-						return value as unknown as Result;
-					} finally {
-						prompts.delete(token);
-						updates.delete(token);
-						programs.scopes.delete(token);
-					}
-				},
-			}));
+					},
+				}),
+			);
 	}
 	return {
 		list,

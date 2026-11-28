@@ -161,6 +161,18 @@ export function apply(ctx) {
 							lifetime.signal,
 						]);
 						signal.throwIfAborted();
+						if (method === "tools/describe") {
+							const executor = ctx.tools.selectExecutor(agent);
+							const tools = params.tools.map((t) => ({
+								...t,
+								output: { schema: t.outputSchema ?? {} },
+							}));
+							const transport = executor.requirePtcTransport();
+							const sdk = executor.sections
+								.find((s) => s.name === "tools:sdk")
+								.text(tools);
+							return { [transport.name]: `${transport.description}\n\n${sdk}` };
+						}
 						const toolSet = params.tools
 							? programBindings(ctx, agent, params, programs)
 							: await ctx.tools.resolve({

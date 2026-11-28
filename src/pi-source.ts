@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { ProgramCalls, programTools } from "./program.ts";
 import { record, type Settings } from "./settings.ts";
-import type { Result, Source, Update } from "./source.ts";
+import type { NativeTool, Result, Source, Update } from "./source.ts";
 import { Stdio } from "./stdio.ts";
 
 export function pi(
@@ -43,46 +43,59 @@ export function pi(
 							? named.includes(t.name)
 							: t.name === (shell === "pwsh" ? "powershell" : "bash")),
 				)
-				.map((t) => ({
-					...t,
-					async call(args, signal, context) {
-						const token = randomUUID();
-						if (t.category === "codemode" && !context?.program)
-							throw new Error(
-								"Pi Code Mode needs this host's program bindings",
-							);
-						if (context?.program)
-							programs.scopes.set(token, { program: context.program, signal });
-						if (context?.update) updates.set(token, context.update);
-						try {
-							const result = await rpc.request(
-								"tools/call",
-								{
-									name: t.name,
-									args,
-									shell,
-									token,
-									observe: !!context?.update,
-									structured: context?.structured,
-									...(context?.program && {
-										tools: programTools(context.program.tools),
-										store: context.program.store?.read(),
-									}),
-									...(t.name === "read" && model && { model: await model() }),
-								},
-								signal,
-							);
-							if (!record(result) || !Array.isArray(result.content))
-								throw new Error(`Pi returned no result for ${t.name}`);
-							const { writes, ...value } = result;
-							if (writes) context?.program?.store?.write(writes);
-							return value as unknown as Result;
-						} finally {
-							updates.delete(token);
-							programs.scopes.delete(token);
-						}
-					},
-				}));
+				.map(
+					(t): NativeTool => ({
+						...t,
+						...(t.category === "codemode" && {
+							async describe(tools, direct) {
+								return (await rpc.request("tools/describe", {
+									tools: programTools(tools),
+									direct,
+								})) as Record<string, string>;
+							},
+						}),
+						async call(args, signal, context) {
+							const token = randomUUID();
+							if (t.category === "codemode" && !context?.program)
+								throw new Error(
+									"Pi Code Mode needs this host's program bindings",
+								);
+							if (context?.program)
+								programs.scopes.set(token, {
+									program: context.program,
+									signal,
+								});
+							if (context?.update) updates.set(token, context.update);
+							try {
+								const result = await rpc.request(
+									"tools/call",
+									{
+										name: t.name,
+										args,
+										shell,
+										token,
+										observe: !!context?.update,
+										structured: context?.structured,
+										...(context?.program && {
+											tools: programTools(context.program.tools),
+											store: context.program.store?.read(),
+										}),
+										...(t.name === "read" && model && { model: await model() }),
+									},
+									signal,
+								);
+								if (!record(result) || !Array.isArray(result.content))
+									throw new Error(`Pi returned no result for ${t.name}`);
+								const { writes, ...value } = result;
+								if (writes) context?.program?.store?.write(writes);
+								return value as unknown as Result;
+							} finally {
+								updates.delete(token);
+								programs.scopes.delete(token);
+							}
+						},
+					}),
+				);
 		},
 		async close() {
 			programs.close();

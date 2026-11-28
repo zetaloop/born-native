@@ -25,13 +25,30 @@ export interface ConversationText {
 	role: "user" | "assistant";
 	text: string;
 }
-export interface NativeTool {
-	category: Category;
+export interface ToolSpec {
 	name: string;
 	description: string;
 	parameters: object;
 	grammar?: string;
 	outputSchema?: object;
+	promptSnippet?: string;
+	promptGuidelines?: readonly string[];
+	namespace?: {
+		name: string;
+		aliases?: readonly string[];
+		description?: string;
+		instructions?: string;
+	};
+}
+export interface ProgramTool extends ToolSpec {
+	exposure?: string;
+}
+export interface NativeTool extends ToolSpec {
+	category: Category;
+	describe?(
+		tools: readonly ProgramTool[],
+		direct: readonly string[],
+	): Promise<Record<string, string>>;
 	project?(
 		args: Record<string, unknown>,
 		value: Json,
@@ -55,10 +72,7 @@ export interface NativeTool {
 /** Bindings belong to the consumer's current invocation, including its permission checks. */
 export interface Program {
 	store?: { read(): Record<string, unknown>; write(changes: unknown): void };
-	tools: readonly Pick<
-		NativeTool,
-		"name" | "description" | "parameters" | "outputSchema"
-	>[];
+	tools: readonly ProgramTool[];
 	call(name: string, args: unknown, signal: AbortSignal): Promise<Result>;
 }
 export interface Source {

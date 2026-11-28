@@ -351,10 +351,24 @@ export default {
 						)
 							continue;
 						event.tools[name] = visible.get(`${t.source}/${t.name}`);
-						if (program && t.category === "codemode")
+						if (program && t.category === "codemode" && !t.describe)
 							event.tools[name].description +=
 								`\n\n${programCatalog(program.tools)}`;
 					}
+					if (program)
+						for (const t of controls)
+							if (t.describe) {
+								const descriptions = yield* Effect.promise(() =>
+									t.describe(
+										program.tools,
+										Object.keys(event.tools).filter((n) =>
+											program.tools.some((p) => p.name === n),
+										),
+									),
+								);
+								for (const [name, text] of Object.entries(descriptions))
+									if (event.tools[name]) event.tools[name].description = text;
+							}
 					for (const error of plan.errors)
 						if (!state.warnings.has(error)) {
 							state.warnings.add(error);

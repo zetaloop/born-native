@@ -259,7 +259,9 @@ function attach(ctx, service, config) {
 					if (!mode)
 						return typeof s.text === "function" ? s.text(defs) : s.text;
 					if (s.name === "tools:sdk" && !mode.builtin)
-						return mode.tools.size ? programCatalog(specs(defs)) : "";
+						return mode.guided || !mode.tools.size
+							? ""
+							: programCatalog(specs(defs));
 					if (s.name === "tools:ptc-only") {
 						const names = [
 							...mode.tools.keys(),
@@ -424,6 +426,16 @@ function attach(ctx, service, config) {
 				},
 			};
 			routes.set(step, plan.tools);
+			for (const t of plan.tools.values()) {
+				if (!t.describe) continue;
+				const complete = specs([...step.view(agent).values()]);
+				const descriptions = await t.describe(
+					complete,
+					hasPtc ? [] : complete.map((d) => d.name),
+				);
+				for (const [n, text] of Object.entries(descriptions))
+					if (external.has(n)) external.get(n).description = text;
+			}
 			if (
 				control &&
 				!control.error &&
@@ -435,6 +447,9 @@ function attach(ctx, service, config) {
 				if (hasPtc && (selected.size || !plan.active.has("run_code")))
 					modes.set(step, {
 						tools: selected,
+						guided: [...selected.keys()].every(
+							(name) => plan.tools.get(name).describe,
+						),
 						builtin:
 							hasPtc &&
 							plan.active.has("run_code") &&

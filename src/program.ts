@@ -33,12 +33,27 @@ export function branchStore(
 }
 
 export function programTools(tools: Program["tools"]) {
-	return tools.map(({ name, description, parameters, outputSchema }) => ({
-		name,
-		description,
-		parameters,
-		...(outputSchema && { outputSchema }),
-	}));
+	return tools.map(
+		({
+			name,
+			description,
+			parameters,
+			outputSchema,
+			grammar,
+			promptGuidelines,
+			namespace,
+			exposure,
+		}) => ({
+			name,
+			description,
+			parameters,
+			...(outputSchema && { outputSchema }),
+			...(grammar && { grammar }),
+			...(promptGuidelines?.length && { promptGuidelines }),
+			...(namespace && { namespace }),
+			...(exposure && { exposure }),
+		}),
+	);
 }
 
 export function programCatalog(tools: Program["tools"]) {
