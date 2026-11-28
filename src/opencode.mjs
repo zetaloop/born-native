@@ -4,7 +4,9 @@ import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
 import {
 	currentProgram,
 	programFor,
+	readStore,
 	requestPrograms,
+	storeKey,
 } from "./opencode-program.mjs";
 import { programCatalog } from "./program.ts";
 import { readSettings } from "./settings.ts";
@@ -138,6 +140,14 @@ export default {
 									tool.category === "codemode"
 										? (yield* currentProgram)?.bind(call, run)
 										: undefined;
+								let writes;
+								if (program)
+									program.store = {
+										read: () => run(readStore(call.sessionID)),
+										write: (delta) => {
+											writes = delta;
+										},
+									};
 								const group = state.tools
 									.get(provider)
 									?.groups.find((g) => g.category === tool.category);
@@ -205,7 +215,12 @@ export default {
 												}
 											: b,
 									),
-									...(result.details && { metadata: result.details }),
+									...((result.details || writes) && {
+										metadata: {
+											...result.details,
+											...(writes && { [storeKey]: writes }),
+										},
+									}),
 								};
 							}),
 					});

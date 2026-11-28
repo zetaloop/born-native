@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
 import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
 import { presentation } from "./dsh-display.mjs";
-import { programCatalog } from "./program.ts";
+import { applyStore, programCatalog } from "./program.ts";
 import { readSettings } from "./settings.ts";
 
 export const name = "born-native-tools";
@@ -59,6 +59,36 @@ function attach(ctx, service, config) {
 		"@deepseek-ai/dsh-tools/pipeline",
 	);
 	const { projectToolSchema } = host("@deepseek-ai/dsh-tools");
+	const { appendPluginRecord, pluginRecordOf } = host(
+		"@deepseek-ai/dsh-session",
+	);
+	const recordType = "plugin:born-native/codemode-store";
+	let storeProjection;
+	function store(session) {
+		return {
+			async read() {
+				if (!storeProjection) {
+					const { z } = host("zod");
+					storeProjection = ctx.get("sessionProjections").register({
+						key: recordType,
+						stateVersion: 1,
+						stateSchema: z.record(z.string(), z.json()),
+						init: () => ({}),
+						apply(state, event) {
+							const row = pluginRecordOf(event);
+							return row?.type === recordType
+								? Object.fromEntries(
+										applyStore(new Map(Object.entries(state)), row.data),
+									)
+								: state;
+						},
+					});
+				}
+				return (await storeProjection).stateOf(session);
+			},
+			write: (delta) => appendPluginRecord(session, recordType, delta),
+		};
+	}
 	const pipelines = new WeakMap();
 	const specs = (defs) =>
 		defs
@@ -75,6 +105,7 @@ function attach(ctx, service, config) {
 		let seq = 0;
 		return {
 			tools,
+			store: store(exec.agent.session),
 			async call(name, args, signal) {
 				const prep = await nested.prepare({
 					name,

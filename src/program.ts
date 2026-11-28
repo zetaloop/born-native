@@ -2,6 +2,14 @@ import { record } from "./settings.ts";
 import type { Program } from "./source.ts";
 import type { Stdio } from "./stdio.ts";
 
+export function applyStore(state: Map<string, unknown>, delta: unknown) {
+	if (!record(delta) || !record(delta.set) || !Array.isArray(delta.delete))
+		return state;
+	for (const k of delta.delete) if (typeof k === "string") state.delete(k);
+	for (const [k, value] of Object.entries(delta.set)) state.set(k, value);
+	return state;
+}
+
 export function branchStore(
 	branch: () => readonly {
 		type: string;
@@ -13,20 +21,12 @@ export function branchStore(
 	const type = "codemode-store";
 	return {
 		read() {
-			const entries = new Map<string, unknown>();
+			const state = new Map<string, unknown>();
 			for (const e of branch()) {
-				if (
-					e.type !== "custom" ||
-					e.customType !== type ||
-					!record(e.data) ||
-					!record(e.data.set) ||
-					!Array.isArray(e.data.delete)
-				)
-					continue;
-				for (const k of e.data.delete) entries.delete(k);
-				for (const [k, v] of Object.entries(e.data.set)) entries.set(k, v);
+				if (e.type === "custom" && e.customType === type)
+					applyStore(state, e.data);
 			}
-			return Object.fromEntries(entries);
+			return Object.fromEntries(state);
 		},
 		write: (changes: unknown) => append(type, changes),
 	};

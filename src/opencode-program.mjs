@@ -1,8 +1,29 @@
 import { Context, Effect, Schema } from "effect";
 import { loadout } from "./catalog.ts";
+import { applyStore } from "./program.ts";
 
 const sessions = Context.Service("@opencode/SessionContext"),
-	registry = Context.Service("@opencode/Tool");
+	registry = Context.Service("@opencode/Tool"),
+	history = Context.Service("@opencode/SessionStore");
+export const storeKey = "born-native/codemode-store";
+export const readStore = (sessionID) =>
+	Effect.gen(function* () {
+		const messages = yield* (yield* history).messagesWithRefs({
+			sessionID,
+			type: "assistant",
+			order: "asc",
+		});
+		const state = new Map();
+		for (const m of messages)
+			for (const p of m.content)
+				if (
+					p.type === "tool" &&
+					p.state.status === "completed" &&
+					p.state.metadata?.[storeKey]
+				)
+					applyStore(state, p.state.metadata[storeKey]);
+		return Object.fromEntries(state);
+	});
 export const currentProgram = Context.Reference(
 	"@zetaloop/born-native/Program",
 	{ defaultValue: () => undefined },

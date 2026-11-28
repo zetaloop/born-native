@@ -78,7 +78,7 @@ export function pi(
 										structured: context?.structured,
 										...(context?.program && {
 											tools: programTools(context.program.tools),
-											store: context.program.store?.read(),
+											store: await context.program.store?.read(),
 										}),
 										...(t.name === "read" && model && { model: await model() }),
 									},

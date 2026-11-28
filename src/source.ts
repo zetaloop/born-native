@@ -71,7 +71,10 @@ export interface NativeTool extends ToolSpec {
 
 /** Bindings belong to the consumer's current invocation, including its permission checks. */
 export interface Program {
-	store?: { read(): Record<string, unknown>; write(changes: unknown): void };
+	store?: {
+		read(): Record<string, unknown> | Promise<Record<string, unknown>>;
+		write(changes: unknown): void;
+	};
 	tools: readonly ProgramTool[];
 	call(name: string, args: unknown, signal: AbortSignal): Promise<Result>;
 }
