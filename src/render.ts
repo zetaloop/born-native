@@ -7,6 +7,7 @@ import {
 	createPowerShellToolDefinition,
 	createReadToolDefinition,
 	createWriteToolDefinition,
+	formatSize,
 	generateDiffString,
 	getMarkdownTheme,
 	keyText,
@@ -61,6 +62,69 @@ function outputText(result: RenderResult) {
 		.trimEnd();
 }
 
+function nativeDetails(result: RenderResult) {
+	const details = argumentsOf(result.details);
+	return argumentsOf(
+		argumentsOf(details._meta)["born-native/display"] ?? details,
+	);
+}
+
+function count(n: number, one: string, many = `${one}s`) {
+	return `${n} ${n === 1 ? one : many}`;
+}
+
+function lineRange(start: unknown, length: unknown, total: unknown) {
+	if (typeof length !== "number") return;
+	if (
+		typeof total === "number" &&
+		typeof start === "number" &&
+		length > 0 &&
+		length < total
+	)
+		return `${start}–${start + length - 1} of ${count(total, "line")}`;
+	return count(length, "line");
+}
+
+function compactSummary(name: string, data: Record<string, unknown>) {
+	switch (name) {
+		case "Read":
+			return lineRange(data.startLine, data.numLines, data.totalLines);
+		case "Write":
+			return typeof data.lines === "number"
+				? `Wrote ${count(data.lines, "line")}`
+				: undefined;
+		case "Glob": {
+			const n = data.totalMatches ?? data.numFiles;
+			if (typeof n === "number")
+				return `${data.countIsComplete === false ? "At least " : ""}${count(n, "file")}${data.truncated ? " (truncated)" : ""}`;
+			break;
+		}
+		case "Grep":
+			if (data.mode === "count" && typeof data.numMatches === "number")
+				return count(data.numMatches, "match", "matches");
+			if (data.mode === "content" && typeof data.numLines === "number")
+				return count(data.numLines, "line");
+			if (
+				data.mode === "files_with_matches" &&
+				typeof data.numFiles === "number"
+			)
+				return count(data.numFiles, "file");
+			break;
+		case "WebFetch":
+			if (typeof data.code === "number" && typeof data.bytes === "number")
+				return `Received ${formatSize(data.bytes)} (${[data.code, text(data.codeText)].filter(Boolean).join(" ")})`;
+			break;
+		case "WebSearch":
+			if (typeof data.searchCount === "number")
+				return (
+					count(data.searchCount, "search", "searches") +
+					(typeof data.durationSeconds === "number"
+						? ` in ${Math.floor(data.durationSeconds)}s`
+						: "")
+				);
+	}
+}
+
 function displayOutput(
 	result: RenderResult,
 	transform: (output: string) => string,
@@ -106,6 +170,43 @@ function diffStat(added: number, removed: number, theme: Theme) {
 	return `${theme.fg("toolDiffAdded", `+${added}`)} ${theme.fg("toolDiffRemoved", `-${removed}`)}`;
 }
 
+function patchHunks(hunks: unknown[], theme: Theme, expanded: boolean) {
+	const lines: string[] = [];
+	let added = 0,
+		removed = 0;
+	for (const hunk of hunks) {
+		if (
+			!record(hunk) ||
+			!Array.isArray(hunk.lines) ||
+			typeof hunk.oldStart !== "number" ||
+			typeof hunk.newStart !== "number"
+		)
+			continue;
+		let before = hunk.oldStart,
+			after = hunk.newStart;
+		if (lines.length) lines.push("…");
+		for (const raw of hunk.lines) {
+			const line = text(raw);
+			if (line.startsWith("-")) {
+				lines.push(`-${before++} ${line.slice(1)}`);
+				removed++;
+			} else if (line.startsWith("+")) {
+				lines.push(`+${after++} ${line.slice(1)}`);
+				added++;
+			} else if (line.startsWith(" ")) {
+				lines.push(` ${after++} ${line.slice(1)}`);
+				before++;
+			} else lines.push(line);
+		}
+	}
+	return lines.length
+		? [
+				diffStat(added, removed, theme),
+				preview(lines.join("\n"), expanded, theme, renderDiff),
+			]
+		: [];
+}
+
 function patchFiles(
 	details: unknown,
 	theme: Theme,
@@ -113,6 +214,20 @@ function patchFiles(
 	expanded: boolean,
 ): string[] {
 	if (!record(details)) return [];
+	if (Array.isArray(details.structuredPatch))
+		return patchHunks(details.structuredPatch, theme, expanded);
+	if (
+		typeof details.oldText === "string" &&
+		typeof details.newText === "string"
+	)
+		return [
+			preview(
+				replacement(text(details.oldText), text(details.newText)),
+				expanded,
+				theme,
+				renderDiff,
+			),
+		];
 	if (Array.isArray(details.changes)) {
 		return details.changes.flatMap((change: unknown) => {
 			if (
@@ -194,7 +309,7 @@ function title(name: string, subject: unknown, theme: Theme) {
 		.join(" ");
 }
 
-export function toolRenderers(name: string, cwd: string): ToolRenderers {
+function renderers(name: string, cwd: string): ToolRenderers {
 	switch (name) {
 		case "read": {
 			const read = builtIn(createReadToolDefinition, cwd);
@@ -235,11 +350,42 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 				},
 			};
 		}
-		case "Write":
-			return builtIn(createWriteToolDefinition, cwd);
+		case "Write": {
+			const write = builtIn(createWriteToolDefinition, cwd);
+			return {
+				...write,
+				renderResult(result, options, theme, ctx) {
+					if (options.expanded && !options.isPartial && !ctx.isError) {
+						const lines = patchFiles(
+							nativeDetails(result),
+							theme,
+							ctx.cwd,
+							true,
+						);
+						return new Text(
+							`\n${[outputText(result), ...lines].filter(Boolean).join("\n")}`,
+							0,
+							0,
+						);
+					}
+					return write.renderResult(result, options, theme, ctx);
+				},
+			};
+		}
 		case "glob":
-		case "Glob":
-			return builtIn(createFindToolDefinition, cwd);
+		case "Glob": {
+			const find = builtIn(createFindToolDefinition, cwd);
+			return {
+				...find,
+				renderCall(raw, theme, ctx) {
+					return find.renderCall(
+						{ path: ".", ...argumentsOf(raw) },
+						theme,
+						ctx,
+					);
+				},
+			};
+		}
 		case "grep":
 		case "Grep": {
 			const { renderCall, renderResult } = builtIn(
@@ -250,7 +396,7 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 				renderCall(raw, theme, ctx) {
 					const args = argumentsOf(raw);
 					return renderCall(
-						{ ...args, glob: args.glob ?? args.include },
+						{ path: ".", ...args, glob: args.glob ?? args.include },
 						theme,
 						ctx,
 					);
@@ -317,8 +463,19 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 					return group;
 				},
 				renderResult(result, options, theme, ctx) {
-					if (name !== "exec_command" && name !== "write_stdin")
+					if (name !== "exec_command" && name !== "write_stdin") {
+						const { backgroundTaskId } = nativeDetails(result);
+						if (
+							!options.expanded &&
+							!ctx.isError &&
+							typeof backgroundTaskId === "string"
+						)
+							result = displayOutput(
+								result,
+								() => `Running in background (${text(backgroundTaskId)})`,
+							);
 						return renderResult(result, options, theme, ctx);
+					}
 					const details = argumentsOf(result.details);
 					const lines = [];
 					if (name === "write_stdin" && typeof details.command === "string")
@@ -379,7 +536,7 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 							.split(/\r?\n/)
 							.filter((l) => l !== "*** Begin Patch" && l !== "*** End Patch");
 						value += `\n${preview(diffLines(input.join("\n")).join("\n"), ctx.expanded, theme, renderDiff)}`;
-					} else if (name !== "edit" || ctx.isPartial) {
+					} else if (ctx.isPartial || ctx.isError) {
 						const before = args.old_string;
 						const after = args.new_string;
 						if (typeof before === "string") {
@@ -394,9 +551,31 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 				},
 				renderResult(result, options, theme, ctx) {
 					const lines = !ctx.isError
-						? patchFiles(result.details, theme, ctx.cwd, options.expanded)
+						? patchFiles(
+								nativeDetails(result),
+								theme,
+								ctx.cwd,
+								options.expanded,
+							)
 						: [];
-					if (!lines.length || options.expanded)
+					const args = argumentsOf(ctx.args);
+					if (
+						name === "Edit" &&
+						!lines.length &&
+						!ctx.isError &&
+						!options.isPartial &&
+						typeof args.old_string === "string"
+					)
+						lines.push(
+							preview(
+								replacement(text(args.old_string), text(args.new_string)),
+								options.expanded,
+								theme,
+								renderDiff,
+							),
+							outputText(result),
+						);
+					else if (!lines.length || options.expanded)
 						lines.unshift(
 							preview(outputText(result), options.expanded, theme, (s) =>
 								theme.fg(ctx.isError ? "error" : "toolOutput", s),
@@ -468,4 +647,24 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 		default:
 			return {};
 	}
+}
+
+export function toolRenderers(name: string, cwd: string): ToolRenderers {
+	const base = renderers(name, cwd);
+	const render = base.renderResult;
+	if (!render) return base;
+	return {
+		...base,
+		renderResult(result, options, theme, ctx) {
+			const data = nativeDetails(result);
+			const summary = compactSummary(name, data);
+			if (!summary) return render(result, options, theme, ctx);
+			if (ctx.isError || options.isPartial || options.expanded)
+				return render(result, options, theme, {
+					...ctx,
+					lastComponent: undefined,
+				});
+			return new Text(`\n${theme.fg("muted", summary)}`, 0, 0);
+		},
+	};
 }
