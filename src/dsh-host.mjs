@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
+import { presentation } from "./dsh-display.mjs";
 import { readSettings } from "./settings.ts";
 
 export const name = "born-native-tools";
@@ -40,13 +41,15 @@ function attach(ctx, service, config) {
 		preparing = new WeakMap(),
 		routes = new WeakMap();
 	const agents = new Map();
+	const failures = new WeakMap();
 
 	// Use the Host's image admission, attachment store and PTC output contract.
 	const host = createRequire(process.argv[1]);
 	const { createMcpToolDefinition } = host("@deepseek-ai/dsh-mcp-client");
 	const { scrubbedParentEnv } = host("@deepseek-ai/dsh-subprocess");
-	function definition({ name, description, parameters, outputSchema }) {
-		return createMcpToolDefinition(ctx, {
+	function definition({ name, description, parameters, outputSchema }, cwd) {
+		const views = new WeakMap();
+		const definition = createMcpToolDefinition(ctx, {
 			name,
 			rawName: name,
 			description,
@@ -73,6 +76,9 @@ function attach(ctx, service, config) {
 							signal: exec.signal,
 						})) === "allowed-once",
 				});
+				const meta = presentation(tool, args, result, cwd);
+				if (result.isError) failures.set(exec, meta);
+				else views.set(args, meta);
 				return {
 					content: result.content,
 					isError: result.isError ?? false,
@@ -82,6 +88,12 @@ function attach(ctx, service, config) {
 				};
 			},
 		});
+		definition.output.presentationMeta = (args) => {
+			const meta = views.get(args);
+			views.delete(args);
+			return meta ?? null;
+		};
+		return definition;
 	}
 
 	function track(tool, options) {
@@ -137,7 +149,7 @@ function attach(ctx, service, config) {
 					candidates.add(name);
 					let tool = this.get(name, agent) ?? this.get(name);
 					if (!tool) {
-						tool = definition(t);
+						tool = definition(t, cwd);
 						const dispose = ctx.get("tools").register(tool, {
 							when: (step) => preparing.get(step)?.has(name) ?? false,
 						});
@@ -167,7 +179,7 @@ function attach(ctx, service, config) {
 				new Set(admitted.keys()),
 			);
 			const external = new Map(
-				[...plan.tools].map(([name, t]) => [name, definition(t)]),
+				[...plan.tools].map(([name, t]) => [name, definition(t, cwd)]),
 			);
 			if (plan.errors.length) ctx.logger.warn(plan.errors.join("; "));
 			const step = {
@@ -206,12 +218,18 @@ function attach(ctx, service, config) {
 			);
 	}
 	return ctx.effect(() => {
+		const unwatch = ctx.on("tools/execute", async (exec, next) => {
+			const result = await next();
+			const meta = failures.get(exec);
+			return result.isError && meta ? { ...result, meta } : result;
+		});
 		const unlisten = ctx.on("agent/disposed", ({ agent }) => close(agent));
 		const prevRegister = Object.getOwnPropertyDescriptor(service, "register");
 		const prevResolve = Object.getOwnPropertyDescriptor(service, "resolve");
 		service.register = track;
 		service.resolve = select;
 		return async () => {
+			unwatch();
 			unlisten();
 			if (service.register === track) {
 				if (prevRegister)

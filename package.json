@@ -4,6 +4,10 @@
 	"description": "The tools your model was built to use, in the harness you choose.",
 	"type": "module",
 	"main": "./dist/dsh-host.mjs",
+	"exports": {
+		".": "./dist/dsh-host.mjs",
+		"./client": "./src/dsh-client.js"
+	},
 	"license": "MIT",
 	"engines": {
 		"node": ">=24.4.0"
@@ -36,6 +40,12 @@
 	"dsh": {
 		"bundle": {
 			"patch": "./cordis.patch.yml"
+		},
+		"client": {
+			"platform": "web",
+			"inject": [
+				"@deepseek-ai/dsh-client-ui-tool"
+			]
 		}
 	},
 	"peerDependencies": {

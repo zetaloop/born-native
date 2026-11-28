@@ -1,0 +1,92 @@
+import { commandOutput } from "./codex-output.ts";
+import {
+	callNotes,
+	callSubject,
+	compactSummary,
+	fileChanges,
+	nativeDetails,
+	text,
+} from "./display.ts";
+
+function fileDiffs(change) {
+	if (change.newText !== undefined)
+		return [
+			{ path: change.path, oldText: change.oldText, newText: change.newText },
+		];
+	const hunks =
+		change.hunks?.map((h) => h.lines) ??
+		change.unified
+			?.split(/^@@[^\n]*@@[^\n]*\n/gm)
+			.slice(1)
+			.map((h) => h.split(/\r?\n/)) ??
+		[];
+	return hunks.map((lines) => ({
+		path: change.move ?? change.path,
+		oldText: lines
+			.filter((line) => line.startsWith(" ") || line.startsWith("-"))
+			.map((l) => l.slice(1))
+			.join("\n"),
+		newText: lines
+			.filter((line) => line.startsWith(" ") || line.startsWith("+"))
+			.map((l) => l.slice(1))
+			.join("\n"),
+	}));
+}
+
+export function presentation(tool, args, result, cwd) {
+	const data = nativeDetails(result);
+	if (tool.source === "dsh") {
+		const { content: _content, ...meta } = data;
+		return meta;
+	}
+	const { name, category } = tool;
+	const title = name === "write_stdin" ? "Terminal" : name;
+	const subject = callSubject(name, args, cwd);
+	const row = { title, summary: subject };
+	const summary = compactSummary(name, data);
+	if (summary) row.summarySuffix = summary;
+	const file = args.file_path ?? args.notebook_path ?? args.path;
+	if (category === "shell") {
+		const raw = result.content
+			.filter((b) => b.type === "text")
+			.map((b) => b.text)
+			.join("\n");
+		const status = tool.source === "codex" ? commandOutput(raw) : undefined;
+		const terminalId = status?.sessionId ?? data.backgroundTaskId;
+		const notes = callNotes(args, cwd);
+		row.summary = [
+			subject,
+			...notes,
+			terminalId ? `#${terminalId} running` : "",
+		]
+			.filter(Boolean)
+			.join("  ");
+		if (!result.isError || status?.exitCode !== undefined)
+			row.terminal = {
+				command: text(args.cmd ?? args.command ?? data.command) || subject,
+				cwd: args.workdir ?? cwd,
+				...(status?.exitCode !== undefined && { exitCode: status.exitCode }),
+				...(terminalId && { running: true }),
+			};
+		if (status)
+			row.outputPrefix = raw.slice(0, raw.length - status.output.length);
+	}
+	if (category === "edit") {
+		if (file) row.filePath = file;
+		if (!result.isError) {
+			const diffs = fileChanges(data, args).flatMap(fileDiffs);
+			if (diffs.length) return { diffs, bornNative: row };
+			if (
+				name === "Read" &&
+				typeof data.startLine === "number" &&
+				typeof data.totalLines === "number"
+			)
+				row.read = { offset: data.startLine, totalLines: data.totalLines };
+		}
+	}
+	if (category === "grep" || category === "search") {
+		if (name === "web_run" && args.search_query && Array.isArray(data.results))
+			row.summarySuffix = `${data.results.length} results`;
+	}
+	return { bornNative: row };
+}

@@ -43,11 +43,11 @@ export async function discover(
 	}
 	return {
 		source,
-		selected: Array.from(selected, (tool) =>
-			tool.name.includes(".")
-				? { ...tool, name: tool.name.replaceAll(".", "_") }
-				: tool,
-		),
+		selected: Array.from(selected, (tool) => ({
+			...tool,
+			source,
+			name: tool.name.replaceAll(".", "_"),
+		})),
 	};
 }
 
@@ -60,7 +60,7 @@ export async function catalogs(
 	const plan = selections(settings, provider);
 	return Promise.all(
 		Array.from(plan, async ([category, choices]) => {
-			const tools: NativeTool[] = [];
+			const tools: (NativeTool & { source: string })[] = [];
 			const builtin = choices.filter((choice) => choice.source === "builtin");
 			try {
 				for (const [source, group] of Map.groupBy(choices, (c) => c.source)) {
@@ -96,7 +96,7 @@ export function loadout(
 		if (!group.error)
 			for (const { name } of group.tools)
 				counts.set(name, (counts.get(name) ?? 0) + 1);
-	const tools = new Map<string, NativeTool>(),
+	const tools = new Map<string, NativeTool & { source: string }>(),
 		active = new Set(enabled),
 		errors: string[] = [];
 	for (const group of groups) {
