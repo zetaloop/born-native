@@ -1,5 +1,6 @@
 import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema/wire";
 import { callSessionTool } from "@oh-my-pi/pi-coding-agent/eval/js/tool-bridge";
+import { BUILTIN_TOOLS } from "@oh-my-pi/pi-coding-agent/tools";
 import { normalizeToolName } from "@oh-my-pi/pi-coding-agent/tools/builtin-names";
 import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
 import { toolRenderers } from "./omp-render.mjs";
@@ -79,6 +80,7 @@ export default async function bornNative(omp) {
 	let session, registry, toolSession, sources, unsubscribe, requested;
 	const changed = new Map(),
 		owned = new Map();
+	const restoreDocs = [];
 	let queue = Promise.resolve();
 	function bindings(parentToolCallId, ctx) {
 		const tools = session.getEvalBridgeToolNames().flatMap((name) => {
@@ -126,6 +128,7 @@ export default async function bornNative(omp) {
 	}
 
 	function restore(enabled, mounted) {
+		for (const restore of restoreDocs.splice(0)) restore();
 		for (const [name, prior] of owned) {
 			if (omp.extension.tools.get(name) === prior.registration)
 				omp.extension.tools.delete(name);
@@ -226,6 +229,38 @@ export default async function bornNative(omp) {
 			}
 			for (const n of new Set([...enabled, ...plan.active]))
 				if (enabled.has(n) !== plan.active.has(n)) remember(n);
+			if (plan.tools.has("read")) {
+				// A source reader does not resolve this OMP session's help:// topics.
+				const docs = Object.assign(Object.create(toolSession), {
+					isToolActive: (name) =>
+						name !== "read" && toolSession.isToolActive(name),
+				});
+				for (const name of ["eval", "write"]) {
+					if (
+						!plan.active.has(name) ||
+						owned.has(name) ||
+						!session.hasBuiltInTool(name)
+					)
+						continue;
+					const tool = registry.get(name);
+					const original = Object.getOwnPropertyDescriptor(tool, "description");
+					const view = await BUILTIN_TOOLS[name](docs);
+					const get = () => view.description;
+					Object.defineProperty(tool, "description", {
+						configurable: true,
+						enumerable: true,
+						get,
+					});
+					restoreDocs.push(() => {
+						if (
+							Object.getOwnPropertyDescriptor(tool, "description")?.get !== get
+						)
+							return;
+						if (original) Object.defineProperty(tool, "description", original);
+						else delete tool.description;
+					});
+				}
+			}
 			// setActiveTools drains OMP's asynchronous extension registrations.
 			await omp.setActiveTools([...plan.active]);
 			await session.setActiveToolPresentation(
