@@ -81,11 +81,40 @@ function lineRange(start: unknown, length: unknown, total: unknown) {
 		length > 0 &&
 		length < total
 	)
-		return `${start}–${start + length - 1} of ${count(total, "line")}`;
+		return length === 1
+			? `Line ${start} of ${total}`
+			: `Lines ${start}–${start + length - 1} of ${total}`;
 	return count(length, "line");
 }
 
 function compactSummary(name: string, data: Record<string, unknown>) {
+	if (data.card === "read" && Array.isArray(data.lines))
+		return lineRange(data.offset, data.lines.length, data.totalLines);
+	if (
+		name === "write" &&
+		data.operation === "create" &&
+		Array.isArray(data.diffs) &&
+		typeof data.diffs[0]?.newText === "string"
+	) {
+		const body = data.diffs[0].newText;
+		return `Wrote ${count(body ? body.replace(/\r?\n$/, "").split("\n").length : 0, "line")}`;
+	}
+	if (data.card === "search" && typeof data.total === "number")
+		return (
+			(data.shape === "paths"
+				? count(data.total, "file")
+				: count(data.total, "match", "matches")) +
+			(data.truncated ? " (truncated)" : "")
+		);
+	if (data.card === "web") {
+		if (typeof data.statusCode === "number")
+			return `HTTP ${data.statusCode}${data.truncated ? " (truncated)" : ""}`;
+		if (Array.isArray(data.sources))
+			return (
+				count(data.sources.length, "source") +
+				(data.truncated ? " (truncated)" : "")
+			);
+	}
 	switch (name) {
 		case "Read":
 			return lineRange(data.startLine, data.numLines, data.totalLines);
@@ -267,8 +296,17 @@ function patchFiles(
 	if (!Array.isArray(details.diffs)) return [];
 	return details.diffs.flatMap((hunk: unknown) => {
 		if (!record(hunk) || typeof hunk.newText !== "string") return [];
+		if (hunk.oldText === null) return [];
 		const diff = replacement(text(hunk.oldText), text(hunk.newText));
-		return [preview(diff, expanded, theme, renderDiff)];
+		const lines = diff.split("\n");
+		return [
+			diffStat(
+				lines.filter((l) => l.startsWith("+")).length,
+				lines.filter((l) => l.startsWith("-")).length,
+				theme,
+			),
+			preview(diff, expanded, theme, renderDiff),
+		];
 	});
 }
 
@@ -316,7 +354,16 @@ function renderers(name: string, cwd: string): ToolRenderers {
 			return {
 				...read,
 				renderResult(result, options, theme, ctx) {
+					const data = nativeDetails(result);
 					if (
+						data.card === "read" &&
+						Array.isArray(data.content) &&
+						data.content[0]?.type === "text" &&
+						typeof data.content[0].text === "string"
+					) {
+						const body = data.content[0].text;
+						result = displayOutput(result, () => body);
+					} else if (
 						!ctx.isError &&
 						record(result.details) &&
 						Array.isArray(result.details.lines)
@@ -443,6 +490,8 @@ function renderers(name: string, cwd: string): ToolRenderers {
 							typeof timeoutMs === "number" ? timeoutMs / 1000 : undefined,
 					};
 					const notes = [pathLabel(args.workdir, ctx.cwd)];
+					if (ctx.expanded && typeof args.description === "string")
+						notes.push(text(args.description));
 					if (name === "exec_command" && ctx.expanded) {
 						if (args.tty === true) notes.push("PTY");
 						if (typeof args.yield_time_ms === "number")
@@ -464,16 +513,37 @@ function renderers(name: string, cwd: string): ToolRenderers {
 				},
 				renderResult(result, options, theme, ctx) {
 					if (name !== "exec_command" && name !== "write_stdin") {
-						const { backgroundTaskId } = nativeDetails(result);
-						if (
-							!options.expanded &&
-							!ctx.isError &&
-							typeof backgroundTaskId === "string"
-						)
-							result = displayOutput(
-								result,
-								() => `Running in background (${text(backgroundTaskId)})`,
-							);
+						const data = nativeDetails(result);
+						if (!options.expanded && !options.isPartial) {
+							if (typeof data.backgroundTaskId === "string")
+								result = displayOutput(
+									result,
+									() =>
+										`Running in background (${text(data.backgroundTaskId)})`,
+								);
+							else if (
+								data.kind === "background" &&
+								typeof data.jobId === "string"
+							)
+								result = displayOutput(
+									result,
+									() => `Started background job ${text(data.jobId)}`,
+								);
+							else if (
+								data.card === "terminal" &&
+								typeof data.output === "string"
+							) {
+								const output = data.output;
+								const status = data.signal
+									? `Signal ${text(data.signal)}`
+									: typeof data.exitCode === "number" && data.exitCode !== 0
+										? `Exited (${data.exitCode})`
+										: "";
+								result = displayOutput(result, () =>
+									[output, status].filter(Boolean).join("\n"),
+								);
+							}
+						}
 						return renderResult(result, options, theme, ctx);
 					}
 					const details = argumentsOf(result.details);
@@ -638,12 +708,55 @@ function renderers(name: string, cwd: string): ToolRenderers {
 			};
 		case "job_list":
 		case "job_output":
-		case "job_kill":
+		case "job_kill": {
+			const grep = builtIn(createGrepToolDefinition, cwd);
 			return {
-				renderCall: (args, theme) =>
-					new Text(title(name, argumentsOf(args).job_id, theme), 0, 0),
-				renderResult: builtIn(createGrepToolDefinition, cwd).renderResult,
+				renderCall(raw, theme) {
+					const args = argumentsOf(raw);
+					return new Text(
+						title(name, args.job_id, theme) +
+							(args.wait === true ? theme.fg("muted", "  wait") : ""),
+						0,
+						0,
+					);
+				},
+				renderResult(result, options, theme, ctx) {
+					const { job } = nativeDetails(result);
+					if (!record(job))
+						return grep.renderResult(result, options, theme, ctx);
+					const group = new Container();
+					const label = text(job.label);
+					if (label) group.addChild(new Text(theme.fg("muted", label), 0, 0));
+					if (
+						name === "job_output" &&
+						!options.expanded &&
+						typeof job.status === "string"
+					) {
+						const state = [text(job.status), text(job.detail)]
+							.filter(Boolean)
+							.join(", ");
+						const suffix = `\n[status: ${state}]`;
+						result = displayOutput(result, (raw) =>
+							raw.endsWith(suffix) ? raw.slice(0, -suffix.length) : raw,
+						);
+						group.addChild(
+							new Text(
+								theme.fg(job.status === "failed" ? "error" : "accent", state),
+								0,
+								0,
+							),
+						);
+					}
+					group.addChild(
+						grep.renderResult(result, options, theme, {
+							...ctx,
+							lastComponent: undefined,
+						}),
+					);
+					return group;
+				},
 			};
+		}
 		default:
 			return {};
 	}
@@ -664,7 +777,11 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 					...ctx,
 					lastComponent: undefined,
 				});
-			return new Text(`\n${theme.fg("muted", summary)}`, 0, 0);
+			const color =
+				typeof data.statusCode === "number" && data.statusCode >= 400
+					? "warning"
+					: "muted";
+			return new Text(`\n${theme.fg(color, summary)}`, 0, 0);
 		},
 	};
 }

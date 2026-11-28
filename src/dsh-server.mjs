@@ -139,6 +139,23 @@ export function apply(ctx) {
 								}),
 							);
 							const { result } = batch.results[0];
+							const tool = ctx.tools.get(params.name, agent, toolSet);
+							const view = tool?.presentResult?.(params.arguments, result);
+							const value = result.value;
+							let details = view ? { ...result.meta, ...view } : result.meta;
+							if (value?.kind === "background" || value?.kind === "promoted")
+								details = {
+									...result.meta,
+									kind: value.kind,
+									jobId: value.jobId,
+									timeoutMs: value.timeoutMs,
+								};
+							else if (value?.job)
+								details = {
+									...result.meta,
+									job: value.job,
+									outcome: value.outcome,
+								};
 							return {
 								content: await Promise.all(
 									[
@@ -161,7 +178,7 @@ export function apply(ctx) {
 								),
 								isError: result.isError,
 								structuredContent: result.value,
-								details: result.meta,
+								details,
 							};
 						} finally {
 							if (current) {
