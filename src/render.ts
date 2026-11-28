@@ -106,7 +106,6 @@ function patchFiles(
 	theme: Theme,
 	cwd: string,
 	expanded: boolean,
-	showPath: boolean,
 ): string[] {
 	if (!record(details)) return [];
 	if (Array.isArray(details.changes)) {
@@ -143,10 +142,7 @@ function patchFiles(
 	return details.diffs.flatMap((hunk: unknown) => {
 		if (!record(hunk) || typeof hunk.newText !== "string") return [];
 		const diff = replacement(text(hunk.oldText), text(hunk.newText));
-		return [
-			...(showPath ? [theme.fg("accent", pathLabel(hunk.path, cwd))] : []),
-			preview(diff, expanded, theme, renderDiff),
-		];
+		return [preview(diff, expanded, theme, renderDiff)];
 	});
 }
 
@@ -205,13 +201,7 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 				renderResult(result, options, theme, ctx) {
 					const delta = ctx.isError
 						? []
-						: patchFiles(
-								result.details,
-								theme,
-								ctx.cwd,
-								options.expanded,
-								false,
-							);
+						: patchFiles(result.details, theme, ctx.cwd, options.expanded);
 					return delta.length
 						? new Text(`\n${delta.join("\n")}`, 0, 0)
 						: write.renderResult(result, options, theme, ctx);
@@ -300,15 +290,11 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 		case "edit":
 		case "apply_patch":
 		case "NotebookEdit":
-		case "str_replace_editor":
 			return {
 				renderCall(raw, theme, ctx) {
 					const args = argumentsOf(raw);
-					const path = pathLabel(
-						args.file_path ?? args.notebook_path ?? args.path,
-						ctx.cwd,
-					);
-					const label = [args.command, path, args.cell_id, args.edit_mode]
+					const path = pathLabel(args.file_path ?? args.notebook_path, ctx.cwd);
+					const label = [path, args.cell_id, args.edit_mode]
 						.filter(Boolean)
 						.join(" ");
 					let value = title(name, label, theme);
@@ -318,12 +304,12 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 							.filter((l) => l !== "*** Begin Patch" && l !== "*** End Patch");
 						value += `\n${preview(diffLines(input.join("\n")).join("\n"), ctx.expanded, theme, renderDiff)}`;
 					} else if (name !== "edit" || ctx.isPartial) {
-						const before = args.old_string ?? args.old_str;
-						const after = args.new_string ?? args.new_str;
+						const before = args.old_string;
+						const after = args.new_string;
 						if (typeof before === "string") {
 							value += `\n${preview(replacement(text(before), text(after)), ctx.expanded, theme, renderDiff)}`;
 						} else {
-							const content = args.new_source ?? args.file_text ?? args.new_str;
+							const content = args.new_source;
 							if (typeof content === "string")
 								value += `\n${preview(text(content), ctx.expanded, theme)}`;
 						}
@@ -332,22 +318,9 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 				},
 				renderResult(result, options, theme, ctx) {
 					const lines = !ctx.isError
-						? patchFiles(
-								result.details,
-								theme,
-								ctx.cwd,
-								options.expanded,
-								name === "apply_patch",
-							)
+						? patchFiles(result.details, theme, ctx.cwd, options.expanded)
 						: [];
-					if (
-						!lines.length ||
-						ctx.isError ||
-						(name === "apply_patch" &&
-							record(result.details) &&
-							Array.isArray(result.details.diffs)) ||
-						options.expanded
-					)
+					if (!lines.length || options.expanded)
 						lines.unshift(
 							preview(outputText(result), options.expanded, theme, (s) =>
 								theme.fg(ctx.isError ? "error" : "toolOutput", s),

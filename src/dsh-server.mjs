@@ -7,8 +7,6 @@ const categories = new Map([
 	["read", "edit"],
 	["write", "edit"],
 	["edit", "edit"],
-	["apply_patch", "edit"],
-	["str_replace_editor", "edit"],
 	["glob", "grep"],
 	["grep", "grep"],
 	["bash", "shell"],
