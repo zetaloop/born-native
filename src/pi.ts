@@ -1,5 +1,6 @@
 import {
 	AgentSession,
+	createCodingTools,
 	type ExtensionAPI,
 	type ExtensionContext,
 	type ToolDefinition,
@@ -23,6 +24,7 @@ const builtins: Record<Category, readonly string[]> = {
 	search: [],
 	codemode: ["codemode"],
 };
+const managedBuiltins = new Set(Object.values(builtins).flat());
 
 function definition(tool: NativeTool, cwd: string): ToolDefinition {
 	return {
@@ -108,25 +110,36 @@ function unregister(session: AgentSession, tools: Set<ToolDefinition>) {
 	runtime.refreshTools();
 }
 
-const entryType = "born-native.tools";
-interface Changes {
-	removed: string[];
-	added: string[];
-}
-function restored(ctx: ExtensionContext): Changes {
-	const entry = ctx.sessionManager
-		.getBranch()
-		.findLast((e) => e.type === "custom" && e.customType === entryType);
-	if (entry?.type === "custom" && record(entry.data)) {
-		const { removed, added } = entry.data;
-		if (
-			Array.isArray(removed) &&
-			Array.isArray(added) &&
-			[...removed, ...added].every((n) => typeof n === "string")
-		)
-			return { removed, added };
-	}
-	return { removed: [], added: [] };
+type PiToolOptions = {
+	_allowedTools: AgentSession["_allowedTools"];
+	_initialActiveToolNames: AgentSession["_initialActiveToolNames"];
+	_usesDefaultTools: AgentSession["_usesDefaultTools"];
+	_defaultToolModifiers: AgentSession["_defaultToolModifiers"];
+	_baseToolsOverride: AgentSession["_baseToolsOverride"];
+};
+
+// Pi restores the transcript before session_start. The SDK keeps the startup
+// selection on the session; reload re-reads settings with the same CLI options.
+function builtinSelection(session: AgentSession, cwd: string, reload: boolean) {
+	const options = session as unknown as PiToolOptions;
+	if (options._allowedTools) return options._allowedTools;
+	const fromSettings =
+		options._usesDefaultTools && (reload || !options._initialActiveToolNames);
+	const configured = fromSettings
+		? session.settingsManager.getDefaultTools()
+		: options._initialActiveToolNames;
+	const names = new Set(
+		configured ??
+			(options._baseToolsOverride
+				? Object.keys(options._baseToolsOverride)
+				: createCodingTools(cwd).map((tool) => tool.name)),
+	);
+	if (fromSettings)
+		for (const entry of options._defaultToolModifiers) {
+			if (entry.startsWith("+")) names.add(entry.slice(1));
+			else names.delete(entry.slice(1));
+		}
+	return (name: string) => names.has(name);
 }
 
 export function registerSources(
@@ -136,12 +149,16 @@ export function registerSources(
 ) {
 	let settings: Settings = {};
 	let sources: Readonly<Record<string, Source>> = {};
-	let changes: Changes = { removed: [], added: [] };
+	let host:
+		| { session: AgentSession; configured: (name: string) => boolean }
+		| undefined;
 	const owned = new Set<ToolDefinition>();
 	let revision = 0;
 	let clearLoading: (() => void) | undefined;
 
 	async function select(ctx: ExtensionContext, provider: string | undefined) {
+		if (!host) return;
+		const { session, configured } = host;
 		const current = ++revision;
 		clearLoading?.();
 		const plan = selections(settings, provider);
@@ -198,27 +215,23 @@ export function registerSources(
 		);
 		if (current !== revision) return;
 		clearLoading?.();
-		if (
-			!plan.size &&
-			!owned.size &&
-			!changes.added.length &&
-			!changes.removed.length
-		)
-			return;
-		let session: AgentSession | undefined;
 		const baseline = new Set(pi.getActiveTools());
 		if (owned.size) {
-			for (const { name } of owned) baseline.delete(name);
-			session = agentSession(pi);
+			for (const tool of owned)
+				if (session.getToolDefinition(tool.name) === tool)
+					baseline.delete(tool.name);
 			unregister(session, owned);
 			owned.clear();
 		}
 		const info = new Map(pi.getAllTools().map((tool) => [tool.name, tool]));
 		const isBuiltin = (name: string) =>
 			info.get(name)?.sourceInfo.source === "builtin";
-		for (const name of changes.added)
-			if (isBuiltin(name)) baseline.delete(name);
-		for (const name of changes.removed) if (isBuiltin(name)) baseline.add(name);
+		for (const [name, tool] of info) {
+			if (tool.sourceInfo.source !== "builtin" || !managedBuiltins.has(name))
+				continue;
+			if (configured(name)) baseline.add(name);
+			else baseline.delete(name);
+		}
 		const selected = new Map<string, { source: string; tool: NativeTool }>();
 		const errors: string[] = [];
 		function reject(category: Category, message: string) {
@@ -314,7 +327,6 @@ export function registerSources(
 			({ tool }) => tool.category,
 		)) {
 			if (!plan.has(category)) continue;
-			session ??= agentSession(pi);
 			const pending = new Set<ToolDefinition>();
 			try {
 				for (const { source, tool } of group) {
@@ -336,41 +348,30 @@ export function registerSources(
 			}
 		}
 		const active = new Set([...baseline, ...info.keys()].filter(hostActive));
-		const removed = Array.from(baseline)
-			.filter((n) => !active.has(n))
-			.sort();
-		const added = Array.from(active)
-			.filter((n) => !baseline.has(n))
-			.sort();
-		for (const { name } of owned) {
-			active.add(name);
-			if (isBuiltin(name) && !baseline.has(name)) added.push(name);
-		}
+		for (const { name } of owned) active.add(name);
 		const currentNames = pi.getActiveTools();
 		if (
 			active.size !== currentNames.length ||
 			currentNames.some((name) => !active.has(name))
 		)
 			pi.setActiveTools([...active]);
-		if (JSON.stringify(changes) !== JSON.stringify({ removed, added })) {
-			changes = { removed, added };
-			pi.appendEntry(entryType, changes);
-		}
 		if (errors.length) throw new Error(errors.join("; "));
 	}
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		settings = await load("pi");
 		sources = createSources(settings);
-		changes = restored(ctx);
+		const session = agentSession(pi);
+		host = {
+			session,
+			configured: builtinSelection(session, ctx.cwd, event.reason === "reload"),
+		};
 		await select(ctx, ctx.model?.provider);
 	});
 	pi.on("model_select", (event, ctx) => select(ctx, event.model.provider));
-	pi.on("session_tree", (_event, ctx) => {
-		changes = restored(ctx);
-		return select(ctx, ctx.model?.provider);
-	});
+	pi.on("session_tree", (_event, ctx) => select(ctx, ctx.model?.provider));
 	pi.on("session_shutdown", async () => {
 		revision++;
+		host = undefined;
 		clearLoading?.();
 		await Promise.all(Object.values(sources).map((s) => s.close?.()));
 		sources = {};
