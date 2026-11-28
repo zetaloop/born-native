@@ -11,6 +11,9 @@ export const categories = [
 ] as const;
 export type Category = (typeof categories)[number];
 export type Shell = "bash" | "pwsh" | "zsh";
+export function isShell(value: unknown): value is Shell {
+	return value === "bash" || value === "pwsh" || value === "zsh";
+}
 export interface Choice {
 	category: Category;
 	source: string;
@@ -41,12 +44,7 @@ export async function readSettings(
 	if (!record(value)) throw new Error(`Expected an object in ${path}`);
 	const { shell } = value;
 	const providers = value[host];
-	if (
-		shell !== undefined &&
-		shell !== "bash" &&
-		shell !== "pwsh" &&
-		shell !== "zsh"
-	)
+	if (shell !== undefined && !isShell(shell))
 		throw new Error(`Unknown shell in ${path}: ${shell}`);
 	if (providers !== undefined && !record(providers))
 		throw new Error(`Expected a provider table for ${host} in ${path}`);

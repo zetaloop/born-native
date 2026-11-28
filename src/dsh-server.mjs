@@ -13,6 +13,7 @@ const categories = new Map([
 	["grep", "grep"],
 	["bash", "shell"],
 	["pwsh", "shell"],
+	["zsh", "shell"],
 	["job_list", "shell"],
 	["job_output", "shell"],
 	["job_kill", "shell"],

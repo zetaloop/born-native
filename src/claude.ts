@@ -8,8 +8,8 @@ import {
 	StdioTransport,
 	toMcpModelContent,
 } from "@earendil-works/pi-mcp";
+import spawn from "cross-spawn";
 import type { Category, Settings, Shell } from "./settings.ts";
-import { shellPath } from "./shell.ts";
 import type { Json, NativeTool, Source } from "./source.ts";
 
 const categories = new Map<string, Category>([
@@ -34,17 +34,18 @@ const namedShells: Record<string, Shell> = { Bash: "bash", PowerShell: "pwsh" };
 function shellEnvironment(shell: Shell | undefined): Record<string, string> {
 	if (!shell) return {};
 	if (shell === "pwsh") return { CLAUDE_CODE_USE_POWERSHELL_TOOL: "1" };
-	const env: Record<string, string> = { CLAUDE_CODE_USE_POWERSHELL_TOOL: "0" };
-	if (process.platform === "win32") {
-		env.CLAUDE_CODE_GIT_BASH_PATH = shellPath(
-			"bash",
-			process.env.CLAUDE_CODE_GIT_BASH_PATH,
-		);
+	const env: Record<string, string> = {
+		CLAUDE_CODE_USE_POWERSHELL_TOOL: "0",
+		CLAUDE_CODE_SHELL: shell,
+	};
+	if (process.platform === "win32" && !process.env.CLAUDE_CODE_GIT_BASH_PATH) {
+		// Claude uses Git for Windows to enable the Bash tool even when it executes zsh.
+		const git = spawn.sync("git", ["var", "GIT_SHELL_PATH"], {
+			encoding: "utf8",
+			windowsHide: true,
+		});
+		if (git.status === 0) env.CLAUDE_CODE_GIT_BASH_PATH = git.stdout.trim();
 	}
-	env.CLAUDE_CODE_SHELL =
-		shell === "bash" && env.CLAUDE_CODE_GIT_BASH_PATH
-			? env.CLAUDE_CODE_GIT_BASH_PATH
-			: shellPath(shell);
 	return env;
 }
 async function connect(cwd: string, shell: Shell | undefined) {

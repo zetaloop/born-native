@@ -31,4 +31,4 @@ Each host uses its own model provider IDs. Select a source for a whole category,
 | `claude` | `Read`, `Write`, `Edit`, `NotebookEdit`                      | `Bash`, `PowerShell`                                 | `Glob`, `Grep` | `WebSearch`, `WebFetch`   |
 | `dsh`    | `read`, `write`, `edit`, `apply_patch`, `str_replace_editor` | `bash`, `pwsh`, `job_list`, `job_output`, `job_kill` | `glob`, `grep` | `web_search`, `web_fetch` |
 
-The top-level `shell` sets the preferred interpreter for source tools (`bash`, `pwsh` or `zsh`). Omit it to use the source’s default. An explicit shell tool or a Codex `shell` argument takes precedence. DSH offers Bash and PowerShell. Claude Code’s `Bash` tool on Windows requires Git Bash.
+The top-level `shell` asks the source for `bash`, `pwsh` or `zsh`. Each source chooses the executable. Omit `shell` to use its default. An explicit shell tool or a Codex `shell` argument takes precedence. DSH offers the shells registered by its profile. Claude Code’s `Bash` tool on Windows requires Git Bash.

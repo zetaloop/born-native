@@ -1,30 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { delimiter, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { record, type Settings } from "./settings.ts";
-import { shellPath } from "./shell.ts";
+import { isShell, record, type Settings } from "./settings.ts";
 import type { Confirm, NativeTool, Result, Source } from "./source.ts";
 import { Stdio } from "./stdio.ts";
 
 const patch = (name: string) => fileURLToPath(new URL(name, import.meta.url));
-function isShell(name: string | undefined): name is "bash" | "pwsh" {
-	return name === "bash" || name === "pwsh";
-}
 function start(cwd: string, shells: ("bash" | "pwsh")[]) {
 	const args = ["acp", "--patch", patch("dsh.patch.yml")];
 	for (const shell of shells)
 		args.push("--patch", patch(`dsh-${shell}.patch.yml`));
-	const env = shells.length
-		? {
-				...process.env,
-				PATH: [
-					...shells.map((shell) => dirname(shellPath(shell))),
-					process.env.PATH,
-				].join(delimiter),
-			}
-		: process.env;
 	const prompts = new Map<string, Confirm>();
-	const rpc = new Stdio("dsh", args, { cwd, env }, (message) => {
+	const rpc = new Stdio("dsh", args, { cwd }, (message) => {
 		if (message.method !== "approval" || !record(message.params)) return;
 		const { token, reason, command } = message.params;
 		const confirm = prompts.get(String(token));
@@ -83,38 +69,36 @@ export function dsh(settings: Settings): Source {
 	const sessions = new Map<string, ReturnType<typeof start>>();
 	return {
 		async tools(cwd, choices) {
-			const requested = choices
-				.filter((c) => c.category === "shell")
-				.map((c) => c.name ?? settings.shell);
-			if (requested.includes("zsh"))
-				throw new Error(
-					"DSH offers bash and pwsh; select dsh/bash or dsh/pwsh for this provider",
-				);
-			const shells = [...new Set(requested.filter(isShell))].sort();
-			const key = shells.join(" ");
+			const shellChoices = choices.filter((c) => c.category === "shell");
+			const shells = new Set(shellChoices.map((c) => c.name).filter(isShell));
+			const preferred =
+				!shells.size && shellChoices.some((c) => !c.name)
+					? settings.shell
+					: undefined;
+			if (preferred) shells.add(preferred);
+			const profiles = (["bash", "pwsh"] as const).filter((s) => shells.has(s));
+			const key = profiles.join(" ");
 			let session = sessions.get(key);
 			if (!session) {
-				session = start(cwd, shells);
+				session = start(cwd, profiles);
 				sessions.set(key, session);
 			}
-			try {
-				const tools = await session.list();
-				return tools.filter((tool) =>
-					choices.some(({ category, name }) => {
-						if (category !== tool.category) return false;
-						if (name) return tool.name === name;
-						return (
-							!isShell(tool.name) ||
-							!settings.shell ||
-							tool.name === settings.shell
-						);
-					}),
-				);
-			} catch (error) {
-				sessions.delete(key);
-				await session.close();
+			const tools = await session.list().catch(async (error) => {
+				if (sessions.get(key) === session) {
+					sessions.delete(key);
+					await session.close();
+				}
 				throw error;
-			}
+			});
+			if (preferred && !tools.some((t) => t.name === preferred))
+				throw new Error(`DSH offers no ${preferred} shell in this profile`);
+			return tools.filter((tool) =>
+				choices.some(({ category, name }) => {
+					if (category !== tool.category) return false;
+					if (name) return tool.name === name;
+					return !isShell(tool.name) || !shells.size || shells.has(tool.name);
+				}),
+			);
 		},
 		async close() {
 			await Promise.all([...sessions.values()].map((s) => s.close()));
