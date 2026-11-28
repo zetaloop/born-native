@@ -6,7 +6,9 @@ The tools your model was built to use, in the harness you choose.
 
 From this checkout, run `pnpm install`, then `pi install .` for Pi or `omp plugin link .` for Oh My Pi. Install the CLI for each source you select (`codex`, `claude` or `dsh`). Each source uses its own local configuration and credentials.
 
-Create `~/.config/born-native/config.json`, or `$XDG_CONFIG_HOME/born-native/config.json` when `XDG_CONFIG_HOME` is set. Use the `pi` or `omp` section for the corresponding host.
+For DeepSeek Harness, run `pnpm build`, then `dsh plugin --profile web add <absolute-checkout-path>` with the profile you use.
+
+Create `~/.config/born-native/config.json`, or `$XDG_CONFIG_HOME/born-native/config.json` when `XDG_CONFIG_HOME` is set. Use the `pi`, `omp` or `dsh` section for the corresponding host.
 
 ```json
 {
@@ -34,3 +36,5 @@ Each host uses its own model provider IDs. Select a source for a whole category,
 The top-level `shell` asks the source for `bash`, `pwsh` or `zsh`. Each source chooses the executable. Omit `shell` to use its default. An explicit shell tool or a Codex `shell` argument takes precedence. DSH offers the shells registered by its profile. Claude Code’s `Bash` tool on Windows requires Git Bash.
 
 Select `codex/web.run` for Codex standalone web search. It is exposed as `web_run`. Searches use the Codex provider and its web search settings; page references can be opened in later calls within the same session.
+
+In DeepSeek Harness, selections apply to the agent’s direct tools or its PTC bindings, according to the active preset. Source processes inherit the same filtered environment as DSH stdio tools. A selected `dsh` source also receives the agent’s sandbox mode.

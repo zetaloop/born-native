@@ -10,11 +10,15 @@ import {
 } from "./settings.ts";
 import type { ConversationText, NativeTool, Source } from "./source.ts";
 
-export function createSources(settings: Settings, permissionMode?: string) {
+export function createSources(
+	settings: Settings,
+	permissionMode?: string,
+	environment?: () => NodeJS.ProcessEnv,
+) {
 	return {
-		codex: codex(settings),
-		claude: claude(settings),
-		dsh: dsh(settings, permissionMode),
+		codex: codex(settings, environment),
+		claude: claude(settings, environment),
+		dsh: dsh(settings, permissionMode, environment),
 	};
 }
 
@@ -47,57 +51,46 @@ export async function discover(
 	};
 }
 
-/** Registered names map to a category only for the host's own tools. */
-export async function loadout(
+export async function catalogs(
 	settings: Settings,
 	provider: string,
 	sources: Record<string, Source>,
 	cwd: string,
-	registered: ReadonlyMap<string, Category | undefined>,
-	enabled: ReadonlySet<string>,
 ) {
 	const plan = selections(settings, provider);
-	const groups = await Promise.all(
+	return Promise.all(
 		Array.from(plan, async ([category, choices]) => {
-			const builtin = new Set<string>();
 			const tools: NativeTool[] = [];
+			const builtin = choices.filter((choice) => choice.source === "builtin");
 			try {
 				for (const [source, group] of Map.groupBy(choices, (c) => c.source)) {
-					if (source !== "builtin") {
-						tools.push(
-							...(
-								await discover(
-									source,
-									Object.hasOwn(sources, source) ? sources[source] : undefined,
-									cwd,
-									group,
-								)
-							).selected,
-						);
-						continue;
-					}
-					for (const { name } of group) {
-						if (name) {
-							if (registered.get(name) !== category)
-								throw new Error(`No built-in ${category} tool named ${name}`);
-							builtin.add(name);
-						} else
-							for (const n of enabled)
-								if (registered.get(n) === category) builtin.add(n);
-					}
+					if (source === "builtin") continue;
+					tools.push(
+						...(
+							await discover(
+								source,
+								Object.hasOwn(sources, source) ? sources[source] : undefined,
+								cwd,
+								group,
+							)
+						).selected,
+					);
 				}
-				for (const { name } of tools)
-					if (
-						registered.has(name) &&
-						(registered.get(name) !== category || builtin.has(name))
-					)
-						throw new Error(`Tool name ${name} is already registered`);
 				return { category, builtin, tools };
 			} catch (error) {
 				return { category, builtin, tools, error: String(error) };
 			}
 		}),
 	);
+}
+
+/** Registered names map to a category only for the host's own tools. */
+export function loadout(
+	groups: Awaited<ReturnType<typeof catalogs>>,
+	registered: ReadonlyMap<string, Category | undefined>,
+	enabled: ReadonlySet<string>,
+	admitted?: ReadonlySet<string>,
+) {
 	const counts = new Map<string, number>();
 	for (const group of groups)
 		if (!group.error)
@@ -107,15 +100,38 @@ export async function loadout(
 		active = new Set(enabled),
 		errors: string[] = [];
 	for (const group of groups) {
+		const keep = new Set<string>();
+		let error = group.error;
+		for (const { name } of group.builtin) {
+			if (name) {
+				if (
+					registered.get(name) !== group.category ||
+					(admitted && !admitted.has(name))
+				)
+					error = `No built-in ${group.category} tool named ${name}`;
+				keep.add(name);
+			} else
+				for (const n of enabled)
+					if (registered.get(n) === group.category) keep.add(n);
+		}
 		const duplicate = group.tools.find((t) => (counts.get(t.name) ?? 0) > 1);
-		if (group.error || duplicate) {
-			errors.push(group.error ?? `Conflicting tool name ${duplicate?.name}`);
+		for (const { name } of group.tools) {
+			if (
+				registered.has(name) &&
+				(registered.get(name) !== group.category || keep.has(name))
+			)
+				error = `Tool name ${name} is already registered`;
+			if (admitted && !admitted.has(name))
+				error = `${name} is unavailable in this tool scope`;
+		}
+		if (error || duplicate) {
+			errors.push(error ?? `Conflicting tool name ${duplicate?.name}`);
 			continue;
 		}
 		for (const name of enabled)
-			if (registered.get(name) === group.category && !group.builtin.has(name))
+			if (registered.get(name) === group.category && !keep.has(name))
 				active.delete(name);
-		for (const name of group.builtin) active.add(name);
+		for (const name of keep) active.add(name);
 		for (const t of group.tools) {
 			tools.set(t.name, t);
 			active.add(t.name);

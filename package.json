@@ -3,6 +3,7 @@
 	"version": "0.1.0",
 	"description": "The tools your model was built to use, in the harness you choose.",
 	"type": "module",
+	"main": "./dist/dsh-host.mjs",
 	"license": "MIT",
 	"engines": {
 		"node": ">=24.4.0"
@@ -12,7 +13,9 @@
 		"pi-package"
 	],
 	"files": [
-		"src"
+		"src",
+		"dist",
+		"cordis.patch.yml"
 	],
 	"pi": {
 		"extensions": [
@@ -25,8 +28,15 @@
 		]
 	},
 	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
+		"prepack": "pnpm build",
 		"format": "biome check --write .",
 		"check": "biome check --error-on-warnings . && tsc --noEmit"
+	},
+	"dsh": {
+		"bundle": {
+			"patch": "./cordis.patch.yml"
+		}
 	},
 	"peerDependencies": {
 		"@earendil-works/pi-coding-agent": "*",

@@ -1,0 +1,228 @@
+import { createRequire } from "node:module";
+import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
+import { readSettings } from "./settings.ts";
+
+export const name = "born-native-tools";
+
+const owners = new Map(
+	[
+		["tool-fs", "edit"],
+		["tool-fs-search", "grep"],
+		["tool-web", "search"],
+		["tool-bash", "shell"],
+		["tool-pwsh", "shell"],
+		["tool-jobs", "shell"],
+		["tool-bash-persistent", "shell"],
+		["tool-pwsh-persistent", "shell"],
+	].map(([plugin, category]) => [`@deepseek-ai/dsh-${plugin}`, category]),
+);
+
+export async function apply(ctx) {
+	const settings = await readSettings("dsh");
+	if (Object.keys(settings.providers ?? {}).length) {
+		let current, detach;
+		ctx.on("internal/service", (key, service) => {
+			if (key !== "tools" || service === current) return;
+			current = service;
+			detach?.();
+			detach = service ? attach(ctx, service, settings) : undefined;
+		});
+	}
+	// Subscribe before the registry is provided: tools can register as soon as it activates.
+	ctx.provide("bornNative", true);
+}
+
+function attach(ctx, service, config) {
+	const register = service.register,
+		resolve = service.resolve;
+	const categories = new WeakMap(),
+		slots = new Map(),
+		preparing = new WeakMap(),
+		routes = new WeakMap();
+	const agents = new Map();
+
+	// Use the Host's image admission, attachment store and PTC output contract.
+	const host = createRequire(process.argv[1]);
+	const { createMcpToolDefinition } = host("@deepseek-ai/dsh-mcp-client");
+	const { scrubbedParentEnv } = host("@deepseek-ai/dsh-subprocess");
+	function definition({ name, description, parameters, outputSchema }) {
+		return createMcpToolDefinition(ctx, {
+			name,
+			rawName: name,
+			description,
+			inputSchema: parameters,
+			outputSchema,
+			async call(args, exec) {
+				const tool = routes.get(exec.toolSet)?.get(name);
+				if (!tool) throw new Error(`Tool ${name} is unavailable for this step`);
+				const history = () =>
+					searchHistory(
+						exec.agent.session
+							.deriveMessages()
+							.filter((m) => m.role !== "user" || m.source.kind === "user"),
+					);
+				const result = await tool.call(args, exec.signal, {
+					searchHistory: history,
+					userText: () => history().at(-1)?.text,
+					confirm: async (title, message) =>
+						(await ctx.get("approval")?.request({
+							agent: exec.agent,
+							callId: exec.callId,
+							toolName: name,
+							reason: `${title}\n${message}`,
+							signal: exec.signal,
+						})) === "allowed-once",
+				});
+				return {
+					content: result.content,
+					isError: result.isError ?? false,
+					...(result.structuredContent !== undefined && {
+						structuredContent: result.structuredContent,
+					}),
+				};
+			},
+		});
+	}
+
+	function track(tool, options) {
+		const dispose = register.call(this, tool, options);
+		const category = owners.get(this.ctx.fiber.entry?.options?.name);
+		if (category) categories.set(tool, category);
+		return dispose;
+	}
+	async function select(context) {
+		const { agent, modelSelection, signal } = context;
+		if (!Object.hasOwn(config.providers ?? {}, modelSelection.provider))
+			return resolve.call(this, context);
+		const directory = ctx.get("workingDirectory");
+		if (!directory) throw new Error("DSH has no working directory service");
+		const cwd = await directory.ensure(agent, signal);
+		const mode = ctx
+			.get("sandboxPolicy")
+			?.resolve({ session: agent.session }).mode;
+		let sessions = agents.get(agent);
+		if (!sessions) {
+			sessions = new Map();
+			agents.set(agent, sessions);
+		}
+		const key = JSON.stringify([cwd, mode]);
+		if (!sessions.has(key))
+			sessions.set(key, createSources(config, mode, scrubbedParentEnv));
+		const groups = await catalogs(
+			config,
+			modelSelection.provider,
+			sessions.get(key),
+			cwd,
+		);
+		signal.throwIfAborted();
+		const candidates = new Set(),
+			held = new Set();
+		let base;
+		function release() {
+			base?.dispose();
+			for (const tool of held) {
+				const slot = slots.get(tool);
+				if (--slot.steps === 0) {
+					slots.delete(tool);
+					slot.dispose();
+				}
+			}
+			held.clear();
+		}
+		try {
+			for (const group of groups)
+				for (const t of group.tools) {
+					const name = t.name;
+					if (candidates.has(name)) continue;
+					candidates.add(name);
+					let tool = this.get(name, agent) ?? this.get(name);
+					if (!tool) {
+						tool = definition(t);
+						const dispose = ctx.get("tools").register(tool, {
+							when: (step) => preparing.get(step)?.has(name) ?? false,
+						});
+						slots.set(tool, { dispose, steps: 0 });
+					}
+					const slot = slots.get(tool);
+					if (slot) {
+						slot.steps++;
+						held.add(tool);
+					}
+				}
+			preparing.set(context, candidates);
+			base = await resolve.call(this, context);
+			const admitted = base.view(agent);
+			const registered = new Map(
+				this.definitions(agent)
+					.filter((d) => !slots.has(d))
+					.map((d) => [d.name, categories.get(d)]),
+			);
+			const enabled = new Set(
+				[...admitted].filter(([, d]) => !slots.has(d)).map(([name]) => name),
+			);
+			const plan = loadout(
+				groups,
+				registered,
+				enabled,
+				new Set(admitted.keys()),
+			);
+			const external = new Map(
+				[...plan.tools].map(([name, t]) => [name, definition(t)]),
+			);
+			if (plan.errors.length) ctx.logger.warn(plan.errors.join("; "));
+			const step = {
+				dispose: () => {
+					routes.delete(step);
+					release();
+				},
+				view(scope) {
+					const selected = new Map();
+					for (const [name, current] of base.view(scope)) {
+						if (!plan.active.has(name) || current !== admitted.get(name))
+							continue;
+						selected.set(name, external.get(name) ?? current);
+					}
+					return selected;
+				},
+			};
+			routes.set(step, plan.tools);
+			return step;
+		} catch (e) {
+			release();
+			throw e;
+		} finally {
+			preparing.delete(context);
+		}
+	}
+
+	async function close(agent) {
+		const sessions = agents.get(agent);
+		agents.delete(agent);
+		if (sessions)
+			await Promise.all(
+				[...sessions.values()].flatMap((s) =>
+					Object.values(s).map((a) => a.close()),
+				),
+			);
+	}
+	return ctx.effect(() => {
+		const unlisten = ctx.on("agent/disposed", ({ agent }) => close(agent));
+		const prevRegister = Object.getOwnPropertyDescriptor(service, "register");
+		const prevResolve = Object.getOwnPropertyDescriptor(service, "resolve");
+		service.register = track;
+		service.resolve = select;
+		return async () => {
+			unlisten();
+			if (service.register === track) {
+				if (prevRegister)
+					Object.defineProperty(service, "register", prevRegister);
+				else delete service.register;
+			}
+			if (service.resolve === select) {
+				if (prevResolve) Object.defineProperty(service, "resolve", prevResolve);
+				else delete service.resolve;
+			}
+			await Promise.all([...agents.keys()].map(close));
+		};
+	});
+}

@@ -46,7 +46,12 @@ const toolCategories = {
 	write_stdin: "shell",
 } as const;
 
-async function start(cwd: string, settings: Settings, search: boolean) {
+async function start(
+	cwd: string,
+	settings: Settings,
+	search: boolean,
+	env: NodeJS.ProcessEnv,
+) {
 	const directory = await mkdtempDisposable(
 		join(tmpdir(), "born-native-codex-"),
 	);
@@ -433,6 +438,7 @@ async function start(cwd: string, settings: Settings, search: boolean) {
 	try {
 		const catalog = spawn.sync("codex", ["debug", "models", "--bundled"], {
 			cwd,
+			env,
 			encoding: "utf8",
 			maxBuffer: 16 * 1024 * 1024,
 			windowsHide: true,
@@ -453,7 +459,7 @@ async function start(cwd: string, settings: Settings, search: boolean) {
 		rpc = new Stdio(
 			"codex",
 			["app-server"],
-			{ cwd },
+			{ cwd, env },
 			(message) => {
 				void respond(message).catch((error) => active?.done.reject(error));
 			},
@@ -464,7 +470,7 @@ async function start(cwd: string, settings: Settings, search: boolean) {
 			capabilities: { experimentalApi: true },
 		});
 		rpc.send({ method: "initialized" });
-		if (search) route = await searchRoute(rpc, cwd, provider.base_url);
+		if (search) route = await searchRoute(rpc, cwd, provider.base_url, env);
 		const sourceModel = route?.model;
 		const model =
 			(sourceModel && models.find((m) => m.slug === sourceModel)) ||
@@ -517,7 +523,10 @@ async function start(cwd: string, settings: Settings, search: boolean) {
 	}
 }
 
-export function codex(settings: Settings): Source {
+export function codex(
+	settings: Settings,
+	environment = () => process.env,
+): Source {
 	const sessions = new Map<boolean, ReturnType<typeof start>>();
 	return {
 		async tools(cwd, choices) {
@@ -529,10 +538,12 @@ export function codex(settings: Settings): Source {
 					Array.from(groups, async (search) => {
 						let session = sessions.get(search);
 						if (!session) {
-							session = start(cwd, settings, search).catch((error) => {
-								sessions.delete(search);
-								throw error;
-							});
+							session = start(cwd, settings, search, environment()).catch(
+								(error) => {
+									sessions.delete(search);
+									throw error;
+								},
+							);
 							sessions.set(search, session);
 						}
 						return (await session).tools.filter(

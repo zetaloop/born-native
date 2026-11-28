@@ -1,4 +1,4 @@
-import { createSources, loadout, searchHistory } from "./catalog.ts";
+import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
 import { readSettings } from "./settings.ts";
 
 const builtins = {
@@ -116,11 +116,8 @@ export default async function bornNative(omp) {
 			if (prior.original) registered.set(name, categories.get(name));
 			else registered.delete(name);
 		}
-		const plan = await loadout(
-			settings,
-			next,
-			sources,
-			cwd,
+		const plan = loadout(
+			await catalogs(settings, next, sources, cwd),
 			registered,
 			enabled,
 		);

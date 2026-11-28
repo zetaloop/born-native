@@ -1,0 +1,6 @@
+- id: tools
+  name: "@deepseek-ai/dsh-tools"
+  inject: [bornNative]
+- insert:
+    - id: born-native-tools
+      name: "@zetaloop/born-native"

@@ -4,7 +4,12 @@ import { text } from "node:stream/consumers";
 import { record } from "./settings.ts";
 import type { Stdio } from "./stdio.ts";
 
-export async function searchRoute(rpc: Stdio, cwd: string, localUrl: string) {
+export async function searchRoute(
+	rpc: Stdio,
+	cwd: string,
+	localUrl: string,
+	env: NodeJS.ProcessEnv,
+) {
 	const configResult = await rpc.request("config/read", { cwd });
 	if (!record(configResult) || !record(configResult.config))
 		throw new Error("Missing Codex configuration");
@@ -98,7 +103,7 @@ export async function searchRoute(rpc: Stdio, cwd: string, localUrl: string) {
 							method: "POST",
 							headers,
 							signal,
-							agent: new transport.Agent({ proxyEnv: process.env }),
+							agent: new transport.Agent({ proxyEnv: env }),
 						},
 						(response) => {
 							void text(response).then(
