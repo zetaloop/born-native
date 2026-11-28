@@ -16,6 +16,10 @@ export interface Result {
 	structuredContent?: Json;
 	details?: unknown;
 }
+export type Update = (result: {
+	content: Content[];
+	details?: unknown;
+}) => void;
 export type Confirm = (title: string, message: string) => Promise<boolean>;
 export interface ConversationText {
 	role: "user" | "assistant";
@@ -35,6 +39,7 @@ export interface NativeTool {
 			confirm?: Confirm;
 			userText?: () => string | undefined;
 			searchHistory?: () => ConversationText[];
+			update?: Update;
 		},
 	): Promise<Result>;
 }

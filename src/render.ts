@@ -279,6 +279,7 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 				renderResult(result, options, theme, ctx) {
 					if (
 						(name === "exec_command" || name === "write_stdin") &&
+						!options.isPartial &&
 						!options.expanded
 					) {
 						result = displayOutput(result, codexOutput);

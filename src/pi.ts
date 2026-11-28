@@ -40,7 +40,7 @@ function definition(tool: NativeTool, cwd: string): ToolDefinition {
 			outputSchema: tool.outputSchema as ToolDefinition["parameters"],
 		}),
 		defaultActive: false,
-		async execute(_id, args, signal, _update, ctx) {
+		async execute(_id, args, signal, update, ctx) {
 			if (!record(args))
 				throw new Error(`Expected an argument object for ${tool.name}`);
 			const result = await tool.call(args, signal, {
@@ -84,6 +84,9 @@ function definition(tool: NativeTool, cwd: string): ToolDefinition {
 					}
 					return history;
 				},
+				...(update && {
+					update: (result) => update({ ...result, details: result.details }),
+				}),
 			});
 			return { ...result, details: result.details };
 		},

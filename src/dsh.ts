@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isShell, record, type Settings } from "./settings.ts";
-import type { Confirm, NativeTool, Result, Source } from "./source.ts";
+import type { Confirm, NativeTool, Result, Source, Update } from "./source.ts";
 import { Stdio } from "./stdio.ts";
 
 const patch = (name: string) => fileURLToPath(new URL(name, import.meta.url));
@@ -14,9 +14,20 @@ function start(
 	for (const shell of shells)
 		args.push("--patch", patch(`dsh-${shell}.patch.yml`));
 	const prompts = new Map<string, Confirm>();
+	const updates = new Map<string, Update>();
 	const env = { ...process.env, DSH_PERMISSION_MODE: permissionMode };
 	const rpc = new Stdio("dsh", args, { cwd, env }, (message) => {
-		if (message.method !== "approval" || !record(message.params)) return;
+		if (!record(message.params)) return;
+		if (
+			message.method === "output" &&
+			typeof message.params.text === "string"
+		) {
+			updates.get(String(message.params.token))?.({
+				content: [{ type: "text", text: message.params.text }],
+			});
+			return;
+		}
+		if (message.method !== "approval") return;
 		const { token, reason, command } = message.params;
 		const confirm = prompts.get(String(token));
 		const answer = confirm
@@ -46,6 +57,7 @@ function start(
 			async call(args, signal, context) {
 				const token = randomUUID();
 				if (context?.confirm) prompts.set(token, context.confirm);
+				if (context?.update) updates.set(token, context.update);
 				try {
 					const result = await rpc.request(
 						"tools/call",
@@ -53,6 +65,7 @@ function start(
 							name: tool.name,
 							arguments: args,
 							token,
+							...(context?.update && { observe: true }),
 							...(tool.name === "web_search" && {
 								question: context?.userText?.(),
 							}),
@@ -61,9 +74,22 @@ function start(
 					);
 					if (!record(result) || !Array.isArray(result.content))
 						throw new Error(`DSH returned no result for ${tool.name}`);
-					return result as unknown as Result;
+					const value = result as unknown as Result;
+					const shell = value.structuredContent;
+					if (
+						tool.category === "shell" &&
+						record(shell) &&
+						shell.kind === "foreground" &&
+						(shell.timedOut === true ||
+							shell.aborted === true ||
+							typeof shell.signal === "string" ||
+							(typeof shell.exitCode === "number" && shell.exitCode !== 0))
+					)
+						return { ...value, isError: true };
+					return value;
 				} finally {
 					prompts.delete(token);
+					updates.delete(token);
 				}
 			},
 		}));

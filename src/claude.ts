@@ -79,12 +79,18 @@ async function connect(cwd: string, shell: Shell | undefined) {
 					category,
 					description: tool.description ?? tool.name,
 					parameters: normalizeMcpInputSchema(tool.inputSchema),
-					async call(args, signal) {
-						const result = await client.callTool(
-							tool.name,
-							args,
-							signal ? { signal } : {},
-						);
+					async call(args, signal, context) {
+						const result = await client.callTool(tool.name, args, {
+							...(signal && { signal }),
+							...(context?.update && {
+								onProgress: ({ message }) => {
+									if (message)
+										context.update?.({
+											content: [{ type: "text", text: message }],
+										});
+								},
+							}),
+						});
 						const content = await toMcpModelContent("claude", result, {
 							async saveOutput(data, extension) {
 								const path = join(

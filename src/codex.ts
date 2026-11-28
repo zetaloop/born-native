@@ -12,6 +12,7 @@ import type {
 	NativeTool,
 	Result,
 	Source,
+	Update,
 } from "./source.ts";
 import { Stdio } from "./stdio.ts";
 
@@ -22,8 +23,11 @@ interface Invocation {
 	result?: Result;
 	changes?: unknown[];
 	searchResults?: unknown[];
+	output: string;
+	processItem?: string;
 	failed?: boolean;
 	history?: ConversationText[];
+	update?: Update;
 	confirm?: Confirm;
 	done: PromiseWithResolvers<void>;
 }
@@ -45,6 +49,7 @@ async function start(cwd: string, settings: Settings, search: boolean) {
 	let threadId: string;
 	let declarations: NativeTool[] = [];
 	let queue: Promise<unknown> = Promise.resolve();
+	const processes = new Map<string, string>();
 	let closed = false;
 	let route: Awaited<ReturnType<typeof searchRoute>> | undefined;
 	const endpoint = await localEndpoint(async (path, body, headers, signal) => {
@@ -131,6 +136,7 @@ async function start(cwd: string, settings: Settings, search: boolean) {
 									signal,
 									context?.confirm,
 									name === "web.run" ? context?.searchHistory?.() : undefined,
+									context?.update,
 								);
 							},
 						} satisfies NativeTool,
@@ -182,8 +188,20 @@ async function start(cwd: string, settings: Settings, search: boolean) {
 						throw new Error("Unexpected Codex tool content");
 					}),
 				};
-			if (active.item.namespace === "web")
+			if (active.item.namespace === "web" || active.item.name === "view_image")
 				active.failed = typeof output === "string";
+			if (
+				(active.item.name === "write_stdin" ||
+					active.item.name === "exec_command") &&
+				typeof output === "string"
+			) {
+				const status =
+					/^(?:Chunk ID: [^\n]*\n)?Wall time: [^\n]*\nProcess (?:exited with code (-?\d+)|running with session ID \d+)/.exec(
+						output,
+					);
+				active.failed =
+					!status || (status[1] !== undefined && Number(status[1]) !== 0);
+			}
 		}
 		const id = `resp_${randomUUID()}`;
 		const events = [
@@ -207,17 +225,26 @@ async function start(cwd: string, settings: Settings, search: boolean) {
 		signal?: AbortSignal,
 		confirm?: Confirm,
 		history?: ConversationText[],
+		update?: Update,
 	): Promise<Result> {
 		signal?.throwIfAborted();
 		if (!rpc || closed) throw new Error("Codex session is closed");
 		const call: Invocation = {
 			id: randomUUID(),
+			output: "",
 			done: Promise.withResolvers<void>(),
 			failed: item?.name === "apply_patch",
 			...(item && { item }),
 			...(confirm && { confirm }),
 			...(history && { history }),
+			...(update && { update }),
 		};
+		if (item?.name === "write_stdin" && typeof item.arguments === "string") {
+			const original = processes.get(
+				String(JSON.parse(item.arguments).session_id),
+			);
+			if (original) call.processItem = original;
+		}
 		active = call;
 		// The process can exit before the turn/start response arrives.
 		void call.done.promise.catch(() => {});
@@ -277,8 +304,9 @@ async function start(cwd: string, settings: Settings, search: boolean) {
 		signal?: AbortSignal,
 		confirm?: Confirm,
 		history?: ConversationText[],
+		update?: Update,
 	) {
-		const next = queue.then(() => turn(item, signal, confirm, history));
+		const next = queue.then(() => turn(item, signal, confirm, history, update));
 		queue = next.catch(() => {});
 		return next;
 	}
@@ -295,6 +323,26 @@ async function start(cwd: string, settings: Settings, search: boolean) {
 							: `Codex turn ${params.turn.status}`,
 					),
 				);
+		} else if (
+			item.type === "commandExecution" &&
+			params.threadId === threadId &&
+			typeof item.id === "string" &&
+			typeof item.processId === "string"
+		) {
+			if (message.method === "item/started")
+				processes.set(item.processId, item.id);
+			else if (message.method === "item/completed")
+				processes.delete(item.processId);
+		} else if (
+			message.method === "item/commandExecution/outputDelta" &&
+			active?.update &&
+			params.threadId === threadId &&
+			(params.itemId === active.id ||
+				(active.processItem && params.itemId === active.processItem)) &&
+			typeof params.delta === "string"
+		) {
+			active.output += params.delta;
+			active.update({ content: [{ type: "text", text: active.output }] });
 		} else if (
 			message.method === "item/completed" &&
 			item.type === "webSearch" &&

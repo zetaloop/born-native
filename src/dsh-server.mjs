@@ -29,6 +29,16 @@ export function apply(ctx) {
 		let queue = Promise.resolve();
 		let current;
 		let previousQuestion;
+		let observed;
+		ctx.on("session/event", (session, event) => {
+			if (
+				current &&
+				session === handle.agent.session &&
+				event.type === "job/registered" &&
+				event.data.toolCall?.callId === observed?.callId
+			)
+				observed.jobId = event.data.jobId;
+		});
 		const decisions = new Map();
 		ctx.on("approval/request", async (req, next) => {
 			if (!current || req.agent !== handle?.agent) return next();
@@ -94,6 +104,9 @@ export function apply(ctx) {
 								throw new Error(`Unknown tool: ${params.name}`);
 							agent.session.append("turn/start", { turn: id });
 							current = params;
+							const callId = `born-native-${id}`;
+							if (params.observe && categories.get(params.name) === "shell")
+								observed = { callId, total: 0 };
 							if (
 								params.name === "web_search" &&
 								previousQuestion !== params.question
@@ -118,7 +131,7 @@ export function apply(ctx) {
 									calls: [
 										{
 											type: "tool-call",
-											id: `born-native-${id}`,
+											id: callId,
 											name: params.name,
 											arguments: JSON.stringify(params.arguments),
 										},
@@ -152,6 +165,7 @@ export function apply(ctx) {
 							};
 						} finally {
 							if (current) {
+								observed = undefined;
 								current = undefined;
 								agent.session.append("turn/end", {
 									turn: id,
@@ -184,6 +198,38 @@ export function apply(ctx) {
 				handle = await ctx.agents.create({
 					sessionId: `born-native-${randomUUID()}`,
 					meta: { cwd: process.cwd() },
+				});
+				const jobs = ctx.get("jobs");
+				jobs?.events.subscribe({ owner: handle.agent.id }, (event) => {
+					if (
+						!current ||
+						event.type !== "output" ||
+						event.id !== observed?.jobId ||
+						event.total === observed.total
+					)
+						return;
+					// The observer reads the retained ring; job_output has its own consuming cursor.
+					observed.total = event.total;
+					const { chunks } = jobs.readAt(event.id, 0, handle.agent.id);
+					const out = chunks
+						.filter((c) => c.channel === "stdout")
+						.map((c) => c.text)
+						.join("");
+					const err = chunks
+						.filter((c) => c.channel === "stderr")
+						.map((c) => c.text)
+						.join("");
+					send({
+						method: "output",
+						params: {
+							token: current.token,
+							text:
+								out +
+								(err
+									? `${out && !out.endsWith("\n") ? "\n" : ""}[stderr]\n${err}`
+									: ""),
+						},
+					});
 				});
 				input = createInterface({ input: process.stdin });
 				for await (const line of input) void request(JSON.parse(line));
