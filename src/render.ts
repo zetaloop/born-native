@@ -238,8 +238,7 @@ function renderers(name: string, cwd: string): ToolRenderers {
 						result = displayOutput(result, () => body);
 					} else if (
 						!ctx.isError &&
-						record(result.details) &&
-						Array.isArray(result.details.lines)
+						(data.card === "read" || Array.isArray(data.lines))
 					) {
 						// The DSH read card displays the numbered window and its original continuation footer.
 						result = displayOutput(result, (raw) =>
@@ -406,18 +405,16 @@ function renderers(name: string, cwd: string): ToolRenderers {
 									result,
 									() => `Started background job ${text(data.jobId)}`,
 								);
-							else if (
-								data.card === "terminal" &&
-								typeof data.output === "string"
-							) {
-								const output = data.output;
+							else if (data.card === "terminal") {
 								const status = data.signal
 									? `Signal ${text(data.signal)}`
 									: typeof data.exitCode === "number" && data.exitCode !== 0
 										? `Exited (${data.exitCode})`
 										: "";
-								result = displayOutput(result, () =>
-									[output, status].filter(Boolean).join("\n"),
+								result = displayOutput(result, (raw) =>
+									[typeof data.output === "string" ? data.output : raw, status]
+										.filter(Boolean)
+										.join("\n"),
 								);
 							}
 						}

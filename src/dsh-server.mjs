@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
+import { isDeepStrictEqual } from "node:util";
 
 export const name = "born-native";
 export const inject = ["appReady", "appExit", "agents", "tools"];
@@ -143,6 +144,32 @@ export function apply(ctx) {
 							const view = tool?.presentResult?.(params.arguments, result);
 							const value = result.value;
 							let details = view ? { ...result.meta, ...view } : result.meta;
+							if (
+								view?.card === "read" &&
+								Array.isArray(value?.lines) &&
+								isDeepStrictEqual(details.lines, value.lines)
+							) {
+								details.numLines = value.lines.length;
+								delete details.lines;
+								const body = view.content?.[0];
+								if (
+									view.content?.length === 1 &&
+									body.type === "text" &&
+									result.content.length === 1 &&
+									result.content[0].type === "text" &&
+									result.content[0].text ===
+										`<path>${view.path}</path>\n<type>file</type>\n<content>\n${body.text}\n</content>`
+								)
+									delete details.content;
+							}
+							if (
+								view?.card === "terminal" &&
+								!batch.additionalContexts.length &&
+								result.content.length === 1 &&
+								result.content[0].type === "text" &&
+								details.output === result.content[0].text
+							)
+								delete details.output;
 							if (value?.kind === "background" || value?.kind === "promoted")
 								details = {
 									...result.meta,

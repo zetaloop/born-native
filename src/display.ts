@@ -2,6 +2,7 @@ import { isAbsolute, relative, sep } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { commandOutput } from "./codex-output.ts";
 import { record } from "./settings.ts";
+import type { Result } from "./source.ts";
 
 export function text(value: unknown): string {
 	return typeof value === "string" ? stripVTControlCharacters(value) : "";
@@ -22,6 +23,19 @@ export function nativeDetails(result: { details?: unknown }) {
 		? details._meta["born-native/display"]
 		: undefined;
 	return record(display) ? display : details;
+}
+
+// OMP's render hooks and DSH's replay cards receive details without the structured result.
+export function readCardDetails({ details, structuredContent }: Result) {
+	if (
+		record(details) &&
+		details.card === "read" &&
+		!Array.isArray(details.lines) &&
+		record(structuredContent) &&
+		Array.isArray(structuredContent.lines)
+	)
+		return { ...details, lines: structuredContent.lines };
+	return details;
 }
 
 function count(n: number, one: string, many = `${one}s`) {
@@ -47,8 +61,13 @@ export function compactSummary(
 	data: Record<string, unknown>,
 	formatSize = (n: number) => `${n} B`,
 ) {
-	if (data.card === "read" && Array.isArray(data.lines))
-		return lineRange(data.offset, data.lines.length, data.totalLines);
+	if (data.card === "read")
+		return lineRange(
+			data.offset,
+			data.numLines ??
+				(Array.isArray(data.lines) ? data.lines.length : undefined),
+			data.totalLines,
+		);
 	if (
 		name === "write" &&
 		data.operation === "create" &&

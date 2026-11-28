@@ -5,6 +5,7 @@ import {
 	compactSummary,
 	fileChanges,
 	nativeDetails,
+	readCardDetails,
 	text,
 } from "./display.ts";
 
@@ -34,11 +35,11 @@ function fileDiffs(change) {
 }
 
 export function presentation(tool, args, result, cwd) {
-	const data = nativeDetails(result);
 	if (tool.source === "dsh") {
-		const { content: _content, ...meta } = data;
+		const { content: _content, ...meta } = readCardDetails(result) ?? {};
 		return meta;
 	}
+	const data = nativeDetails(result);
 	const { name, category } = tool;
 	const title = name === "write_stdin" ? "Terminal" : name;
 	const subject = callSubject(name, args, cwd);

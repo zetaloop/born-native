@@ -1,4 +1,5 @@
 import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
+import { readCardDetails } from "./display.ts";
 import { toolRenderers } from "./omp-render.mjs";
 import { readSettings } from "./settings.ts";
 
@@ -62,7 +63,7 @@ function definition(tool, cwd) {
 						ctx.ui.confirm(title, message, { signal }),
 				}),
 			});
-			return { ...result, details: result.details };
+			return { ...result, details: readCardDetails(result) };
 		},
 	};
 }

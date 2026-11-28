@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
 	McpClient,
 	normalizeMcpInputSchema,
@@ -111,12 +112,15 @@ async function connect(
 								return path;
 							},
 						});
+						const { content: raw, structuredContent, ...metadata } = result;
 						return {
 							content,
-							details: result,
+							details: isDeepStrictEqual(raw, content)
+								? metadata
+								: { ...metadata, content: raw },
 							...(result.isError && { isError: true }),
-							...(result.structuredContent !== undefined && {
-								structuredContent: result.structuredContent as Json,
+							...(structuredContent !== undefined && {
+								structuredContent: structuredContent as Json,
 							}),
 						};
 					},
