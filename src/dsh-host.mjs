@@ -223,6 +223,7 @@ function attach(ctx, service, config) {
 					replacements.delete(exec);
 				}
 			});
+			if (category === "codemode") controls.add(native);
 			return native;
 		}
 		if (category === "codemode") controls.add(definition);

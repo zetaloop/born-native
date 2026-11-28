@@ -106,6 +106,7 @@ export default {
 						name: key,
 						description: tool.description,
 						input: tool.parameters,
+						...(tool.outputSchema && { output: tool.outputSchema }),
 						...(tool.grammar && {
 							freeform: {
 								type: "lark",
@@ -152,7 +153,7 @@ export default {
 									try: (signal) =>
 										target.call(args, signal, {
 											display: "summary",
-											structured: false,
+											structured: !!tool.outputSchema,
 											...(program && { program }),
 											searchHistory: () => state.history,
 											userText: () => state.history.at(-1)?.text,
@@ -192,6 +193,9 @@ export default {
 										metadata: result.details,
 									});
 								return {
+									...(tool.outputSchema && {
+										output: result.structuredContent,
+									}),
 									content: result.content.map((b) =>
 										b.type === "image"
 											? {

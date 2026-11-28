@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { ProgramCalls, programTools } from "./program.ts";
 import { isShell, record, type Settings } from "./settings.ts";
 import type {
 	Confirm,
@@ -19,10 +20,13 @@ function start(
 	shells: ("bash" | "pwsh")[],
 	permissionMode: string | undefined,
 	parent: NodeJS.ProcessEnv,
+	program: boolean,
 ) {
 	const args = ["acp", "--patch", patch("dsh.patch.yml")];
 	for (const shell of shells)
 		args.push("--patch", patch(`dsh-${shell}.patch.yml`));
+	if (program) args.push("--patch", patch("dsh-ptc.patch.yml"));
+	const programs = new ProgramCalls();
 	const prompts = new Map<string, Confirm>();
 	const updates = new Map<string, Update>();
 	const env = {
@@ -30,6 +34,7 @@ function start(
 		...(permissionMode && { DSH_PERMISSION_MODE: permissionMode }),
 	};
 	const rpc = new Stdio("dsh", args, { cwd, env }, (message) => {
+		programs.receive(message, rpc);
 		if (!record(message.params)) return;
 		if (
 			message.method === "output" &&
@@ -60,10 +65,10 @@ function start(
 			.catch(() => {});
 	});
 	async function list(lookup?: ModelLookup): Promise<NativeTool[]> {
-		const schemas = await rpc.request("tools/list", {});
+		const schemas = await rpc.request("tools/list", { program });
 		if (!Array.isArray(schemas)) throw new Error("Invalid DSH tool catalog");
 		const model =
-			lookup && schemas.some((t) => t.name === "read_image")
+			lookup && (program || schemas.some((t) => t.name === "read_image"))
 				? await lookup()
 				: undefined;
 		return schemas
@@ -84,7 +89,7 @@ function start(
 				) {
 					const projection = await rpc.request(
 						"tools/project",
-						{ name: tool.name, arguments: args, value },
+						{ name: tool.name, arguments: args, value, program },
 						signal,
 					);
 					if (!record(projection) || !Array.isArray(projection.content))
@@ -93,6 +98,10 @@ function start(
 				},
 				async call(args, signal, context) {
 					const token = randomUUID();
+					if (program && !context?.program)
+						throw new Error("DSH PTC needs this host's program bindings");
+					if (context?.program)
+						programs.scopes.set(token, { program: context.program, signal });
 					if (context?.confirm) prompts.set(token, context.confirm);
 					if (context?.update) updates.set(token, context.update);
 					try {
@@ -102,9 +111,13 @@ function start(
 								name: tool.name,
 								arguments: args,
 								token,
+								program,
+								...(context?.program && {
+									tools: programTools(context.program.tools),
+								}),
 								display: context?.display,
 								structured: context?.structured,
-								...(tool.name === "read_image" && { model }),
+								...((program || tool.name === "read_image") && { model }),
 								...(context?.update && { observe: true }),
 								...(tool.name === "web_search" && {
 									question: context?.userText?.(),
@@ -126,11 +139,18 @@ function start(
 					} finally {
 						prompts.delete(token);
 						updates.delete(token);
+						programs.scopes.delete(token);
 					}
 				},
 			}));
 	}
-	return { list, close: () => rpc.close() };
+	return {
+		list,
+		close: () => {
+			programs.close();
+			return rpc.close();
+		},
+	};
 }
 export function dsh(
 	settings: Settings,
@@ -148,18 +168,20 @@ export function dsh(
 					: undefined;
 			if (preferred) shells.add(preferred);
 			const profiles = (["bash", "pwsh"] as const).filter((s) => shells.has(s));
-			const key = profiles.join(" ");
+			const program = choices.some((c) => c.category === "codemode");
+			const key = program ? "ptc" : profiles.join(" ");
 			let session = sessions.get(key);
 			if (!session) {
-				session = start(cwd, profiles, permissionMode, environment());
+				session = start(cwd, profiles, permissionMode, environment(), program);
 				sessions.set(key, session);
 			}
 			const tools = await session
 				.list(
-					choices.some(
-						(c) =>
-							c.category === "edit" && (!c.name || c.name === "read_image"),
-					)
+					program ||
+						choices.some(
+							(c) =>
+								c.category === "edit" && (!c.name || c.name === "read_image"),
+						)
 						? model
 						: undefined,
 				)

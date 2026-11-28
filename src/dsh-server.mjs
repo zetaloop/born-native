@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
+import { programBindings } from "./dsh-program.mjs";
+import { programClient } from "./program-worker.mjs";
 
 export const name = "born-native";
 export const inject = ["appReady", "appExit", "agents", "tools", "llm"];
@@ -133,7 +135,12 @@ export function apply(ctx) {
 		function send(message) {
 			process.stdout.write(`${JSON.stringify(message)}\n`);
 		}
+		const programs = programClient(send);
 		async function request({ id, method, params }) {
+			if (method === "nested/result") {
+				programs.result({ id, params });
+				return;
+			}
 			if (method === "cancel") {
 				running.get(params.id)?.abort();
 				return;
@@ -154,32 +161,45 @@ export function apply(ctx) {
 							lifetime.signal,
 						]);
 						signal.throwIfAborted();
-						const toolSet = await ctx.tools.resolve({
-							agent,
-							modelSelection,
-							signal,
-						});
+						const toolSet = params.tools
+							? programBindings(ctx, agent, params, programs)
+							: await ctx.tools.resolve({
+									agent,
+									modelSelection,
+									signal,
+								});
 						try {
+							const transport = params.program
+								? ctx.tools.selectExecutor(agent).requirePtcTransport()
+								: undefined;
 							if (method === "tools/list")
-								return ctx.tools
-									.definitions(agent, toolSet)
-									.flatMap(({ name, description, parameters, output }) => {
-										const category = categories.get(name);
-										return category
-											? [
-													{
-														name,
-														description,
-														parameters,
-														outputSchema: output.schema,
-														category,
-													},
-												]
-											: [];
-									});
-							if (!categories.has(params.name))
+								return (
+									transport
+										? [transport]
+										: ctx.tools.definitions(agent, toolSet)
+								).flatMap(({ name, description, parameters, output }) => {
+									const category = transport
+										? "codemode"
+										: categories.get(name);
+									return category
+										? [
+												{
+													name,
+													description,
+													parameters,
+													outputSchema: output.schema,
+													category,
+												},
+											]
+										: [];
+								});
+							if (
+								!categories.has(params.name) &&
+								transport?.name !== params.name
+							)
 								throw new Error(`Unknown tool: ${params.name}`);
-							const tool = ctx.tools.get(params.name, agent, toolSet);
+							const tool =
+								transport ?? ctx.tools.get(params.name, agent, toolSet);
 							if (!tool) throw new Error(`Unavailable tool: ${params.name}`);
 							if (method === "tools/project") {
 								const { output } = tool;
@@ -376,6 +396,7 @@ export function apply(ctx) {
 				input = createInterface({ input: process.stdin });
 				for await (const line of input) void request(JSON.parse(line));
 				lifetime.abort();
+				programs.close();
 				await queue;
 				ctx.appExit(0);
 			})().catch((error) => {

@@ -76,11 +76,12 @@ export class ProgramCalls {
 				!scope.program.tools.some((t) => t.name === name)
 			)
 				throw new Error(`No program binding for ${name}`);
-			return scope.program.call(
+			const { content, structuredContent, isError } = await scope.program.call(
 				name,
 				args,
 				scope.signal ? AbortSignal.any([scope.signal, ctl.signal]) : ctl.signal,
 			);
+			return { content, structuredContent, isError };
 		};
 		void run()
 			.then(

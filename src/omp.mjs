@@ -1,3 +1,4 @@
+import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema/wire";
 import { callSessionTool } from "@oh-my-pi/pi-coding-agent/eval/js/tool-bridge";
 import { normalizeToolName } from "@oh-my-pi/pi-coding-agent/tools/builtin-names";
 import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
@@ -91,7 +92,7 @@ export default async function bornNative(omp) {
 						{
 							name,
 							description: t.description,
-							parameters: t.parameters,
+							parameters: toolWireSchema(t),
 							outputSchema: t.outputSchema,
 						},
 					];
