@@ -13,6 +13,7 @@ interface Invocation {
 	item?: Record<string, unknown>;
 	sent?: boolean;
 	result?: Result;
+	changes?: unknown[];
 	failed?: boolean;
 	confirm?: Confirm;
 	done: PromiseWithResolvers<void>;
@@ -179,6 +180,7 @@ async function start(cwd: string, settings: Settings) {
 				throw new Error(`Codex returned no tool result for ${item.name}`);
 			return {
 				...(call.result ?? { content: [] }),
+				...(call.changes && { details: { changes: call.changes } }),
 				...(call.failed && { isError: true }),
 			};
 		} finally {
@@ -212,7 +214,11 @@ async function start(cwd: string, settings: Settings) {
 			message.method === "item/completed" &&
 			item.type === "fileChange"
 		) {
-			if (active) active.failed = item.status !== "completed";
+			if (active) {
+				active.failed = item.status !== "completed";
+				if (item.id === active.id && Array.isArray(item.changes))
+					active.changes = item.changes;
+			}
 		} else if (message.id !== undefined) {
 			if (message.method === "item/permissions/requestApproval") {
 				const ok = await active?.confirm?.(

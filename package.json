@@ -24,10 +24,12 @@
 		"check": "biome check --error-on-warnings . && tsc --noEmit"
 	},
 	"peerDependencies": {
-		"@earendil-works/pi-coding-agent": "*"
+		"@earendil-works/pi-coding-agent": "*",
+		"@earendil-works/pi-tui": "^1.6.1"
 	},
 	"devDependencies": {
 		"@earendil-works/pi-coding-agent": "*",
+		"@earendil-works/pi-tui": "^1.6.1",
 		"@types/cross-spawn": "^6.0.6",
 		"@types/node": "^26.6.11",
 		"typescript": "^7.0.2"

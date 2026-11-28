@@ -4,6 +4,7 @@ import {
 	type ExtensionContext,
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { toolRenderers } from "./render.ts";
 import {
 	type Category,
 	type Choice,
@@ -22,8 +23,9 @@ const builtins: Record<Category, readonly string[]> = {
 	codemode: ["codemode"],
 };
 
-function definition(tool: NativeTool): ToolDefinition {
+function definition(tool: NativeTool, cwd: string): ToolDefinition {
 	return {
+		...toolRenderers(tool.name, cwd),
 		name: tool.name,
 		label: tool.name,
 		description: tool.description,
@@ -291,7 +293,7 @@ export function registerSources(
 			const pending = new Set<ToolDefinition>();
 			try {
 				for (const { source, tool } of group) {
-					const native = definition(tool);
+					const native = definition(tool, ctx.cwd);
 					pending.add(native);
 					pi.registerTool(native);
 					if (session.getToolDefinition(tool.name) !== native)
