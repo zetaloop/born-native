@@ -1,3 +1,4 @@
+import { normalizeToolName } from "@oh-my-pi/pi-coding-agent/tools/builtin-names";
 import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
 import { toolRenderers } from "./omp-render.mjs";
 import { readSettings } from "./settings.ts";
@@ -33,9 +34,9 @@ function hostSession(omp) {
 	return session;
 }
 
-function definition(tool, cwd) {
+function definition(name, tool, cwd) {
 	return {
-		name: tool.name,
+		name,
 		label: tool.name,
 		description: tool.description,
 		parameters: tool.parameters,
@@ -53,7 +54,7 @@ function definition(tool, cwd) {
 						.filter((e) => e.type === "message")
 						.map((e) => e.message),
 				);
-			const result = await tool.call(args, signal, {
+			return tool.call(args, signal, {
 				display: "rows",
 				structured: false,
 				update,
@@ -64,7 +65,6 @@ function definition(tool, cwd) {
 						ctx.ui.confirm(title, message, { signal }),
 				}),
 			});
-			return result;
 		},
 	};
 }
@@ -120,11 +120,14 @@ export default async function bornNative(omp) {
 			if (prior.original) registered.set(name, categories.get(name));
 			else registered.delete(name);
 		}
-		const plan = loadout(
-			await catalogs(settings, next, sources, cwd),
-			registered,
-			enabled,
-		);
+		const groups = await catalogs(settings, next, sources, cwd);
+		for (const group of groups)
+			group.tools = group.tools.map((tool) => ({
+				...tool,
+				name: normalizeToolName(tool.name),
+				native: tool,
+			}));
+		const plan = loadout(groups, registered, enabled);
 		if (
 			!owned.size &&
 			!changed.size &&
@@ -147,7 +150,7 @@ export default async function bornNative(omp) {
 			for (const [name, tool] of plan.tools) {
 				remember(name);
 				const original = registry.get(name);
-				const def = definition(tool, cwd);
+				const def = definition(name, tool.native, cwd);
 				omp.registerTool(def);
 				const registration = omp.extension.tools.get(name);
 				const installed = registry.get(name);
