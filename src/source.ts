@@ -36,6 +36,8 @@ export interface NativeTool {
 		args: Record<string, unknown>,
 		signal?: AbortSignal,
 		context?: {
+			display?: "summary" | "rows";
+			structured?: boolean;
 			confirm?: Confirm;
 			userText?: () => string | undefined;
 			searchHistory?: () => ConversationText[];

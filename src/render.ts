@@ -20,6 +20,7 @@ import {
 	compactSummary,
 	nativeDetails,
 	pathLabel,
+	shellDisplay,
 	text,
 	webOperation,
 } from "./display.ts";
@@ -228,18 +229,7 @@ function renderers(name: string, cwd: string): ToolRenderers {
 				...read,
 				renderResult(result, options, theme, ctx) {
 					const data = nativeDetails(result);
-					if (
-						data.card === "read" &&
-						Array.isArray(data.content) &&
-						data.content[0]?.type === "text" &&
-						typeof data.content[0].text === "string"
-					) {
-						const body = data.content[0].text;
-						result = displayOutput(result, () => body);
-					} else if (
-						!ctx.isError &&
-						(data.card === "read" || Array.isArray(data.lines))
-					) {
+					if (!ctx.isError && data.card === "read") {
 						// The DSH read card displays the numbered window and its original continuation footer.
 						result = displayOutput(result, (raw) =>
 							raw.replace(
@@ -398,7 +388,7 @@ function renderers(name: string, cwd: string): ToolRenderers {
 										`Running in background (${text(data.backgroundTaskId)})`,
 								);
 							else if (
-								data.kind === "background" &&
+								(data.kind === "background" || data.kind === "promoted") &&
 								typeof data.jobId === "string"
 							)
 								result = displayOutput(
@@ -412,7 +402,7 @@ function renderers(name: string, cwd: string): ToolRenderers {
 										? `Exited (${data.exitCode})`
 										: "";
 								result = displayOutput(result, (raw) =>
-									[typeof data.output === "string" ? data.output : raw, status]
+									[shellDisplay(name, raw, data).output, status]
 										.filter(Boolean)
 										.join("\n"),
 								);
@@ -644,7 +634,12 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 		...base,
 		renderResult(result, options, theme, ctx) {
 			const data = nativeDetails(result);
-			const summary = compactSummary(name, data, formatSize);
+			const summary = compactSummary(
+				name,
+				data,
+				argumentsOf(ctx.args),
+				formatSize,
+			);
 			if (!summary) return render(result, options, theme, ctx);
 			if (ctx.isError || options.isPartial || options.expanded)
 				return render(result, options, theme, {

@@ -2,7 +2,6 @@ import { isAbsolute, relative, sep } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { commandOutput } from "./codex-output.ts";
 import { record } from "./settings.ts";
-import type { Result } from "./source.ts";
 
 export function text(value: unknown): string {
 	return typeof value === "string" ? stripVTControlCharacters(value) : "";
@@ -23,19 +22,6 @@ export function nativeDetails(result: { details?: unknown }) {
 		? details._meta["born-native/display"]
 		: undefined;
 	return record(display) ? display : details;
-}
-
-// OMP's render hooks and DSH's replay cards receive details without the structured result.
-export function readCardDetails({ details, structuredContent }: Result) {
-	if (
-		record(details) &&
-		details.card === "read" &&
-		!Array.isArray(details.lines) &&
-		record(structuredContent) &&
-		Array.isArray(structuredContent.lines)
-	)
-		return { ...details, lines: structuredContent.lines };
-	return details;
 }
 
 function count(n: number, one: string, many = `${one}s`) {
@@ -59,6 +45,7 @@ function lineRange(start: unknown, length: unknown, total: unknown) {
 export function compactSummary(
 	name: string,
 	data: Record<string, unknown>,
+	args: Record<string, unknown>,
 	formatSize = (n: number) => `${n} B`,
 ) {
 	if (data.card === "read")
@@ -71,10 +58,9 @@ export function compactSummary(
 	if (
 		name === "write" &&
 		data.operation === "create" &&
-		Array.isArray(data.diffs) &&
-		typeof data.diffs[0]?.newText === "string"
+		typeof args.content === "string"
 	) {
-		const body = data.diffs[0].newText;
+		const body = args.content;
 		return `Wrote ${count(body ? body.replace(/\r?\n$/, "").split("\n").length : 0, "line")}`;
 	}
 	if (data.card === "search" && typeof data.total === "number")
@@ -87,11 +73,11 @@ export function compactSummary(
 	if (data.card === "web") {
 		if (typeof data.statusCode === "number")
 			return `HTTP ${data.statusCode}${data.truncated ? " (truncated)" : ""}`;
-		if (Array.isArray(data.sources))
-			return (
-				count(data.sources.length, "source") +
-				(data.truncated ? " (truncated)" : "")
-			);
+		const sources =
+			data.sourceCount ??
+			(Array.isArray(data.sources) ? data.sources.length : undefined);
+		if (typeof sources === "number")
+			return count(sources, "source") + (data.truncated ? " (truncated)" : "");
 	}
 	switch (name) {
 		case "Read":
@@ -243,8 +229,10 @@ export function shellDisplay(
 	return {
 		output:
 			status?.output ??
-			(data.card === "terminal" && typeof data.output === "string"
-				? data.output
+			(typeof data.outputSuffix === "string" &&
+			data.outputSuffix &&
+			output.endsWith(data.outputSuffix)
+				? output.slice(0, -data.outputSuffix.length)
 				: output),
 		exitCode,
 		note,
@@ -284,6 +272,10 @@ export function fileChanges(
 		});
 	if (Array.isArray(data.structuredPatch) && data.structuredPatch.length)
 		return [{ path, hunks: data.structuredPatch }];
+	if (data.operation === "create" && typeof args.content === "string")
+		return [
+			{ path: text(data.path) || path, oldText: null, newText: args.content },
+		];
 	if (Array.isArray(data.diffs))
 		return data.diffs.filter(
 			(d) =>

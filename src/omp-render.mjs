@@ -44,7 +44,7 @@ export function toolRenderers({ name, category }, cwd) {
 				.join("\n")
 				.trimEnd();
 			const nodes = [];
-			const summary = compactSummary(name, data);
+			const summary = compactSummary(name, data, args);
 			if (!result.isError && !isPartial && summary)
 				nodes.push(caption(summary));
 			if (category === "shell") {

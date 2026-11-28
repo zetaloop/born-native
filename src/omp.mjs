@@ -1,5 +1,4 @@
 import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
-import { readCardDetails } from "./display.ts";
 import { toolRenderers } from "./omp-render.mjs";
 import { readSettings } from "./settings.ts";
 
@@ -55,6 +54,8 @@ function definition(tool, cwd) {
 						.map((e) => e.message),
 				);
 			const result = await tool.call(args, signal, {
+				display: "rows",
+				structured: false,
 				update,
 				searchHistory: history,
 				userText: () => history().at(-1)?.text,
@@ -63,7 +64,7 @@ function definition(tool, cwd) {
 						ctx.ui.confirm(title, message, { signal }),
 				}),
 			});
-			return { ...result, details: readCardDetails(result) };
+			return result;
 		},
 	};
 }

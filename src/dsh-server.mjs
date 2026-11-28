@@ -21,6 +21,57 @@ const categories = new Map([
 ]);
 const modelSelection = { provider: "born-native", model: "external" };
 
+function displayMeta(tool, args, result, display) {
+	const { meta, value } = result;
+	if (!display || result.isError) return meta;
+	if (tool.name === "read" && Array.isArray(meta?.lines)) {
+		const { lines, ...window } = meta;
+		return {
+			...window,
+			card: "read",
+			numLines: lines.length,
+			...(display === "rows" && { lines }),
+		};
+	}
+	if (meta?.shape === "matches" || meta?.shape === "paths") {
+		const { files, paths, ...counts } = meta;
+		return { ...(display === "rows" ? meta : counts), card: "search" };
+	}
+	if (tool.name === "web_search" && Array.isArray(meta?.sources))
+		return {
+			...(display === "rows"
+				? meta
+				: { sourceCount: meta.sources.length, truncated: meta.truncated }),
+			card: "web",
+		};
+	if (tool.name === "web_fetch") return { ...meta, card: "web" };
+	if (value?.job) return { ...meta, job: value.job, outcome: value.outcome };
+	if (value?.kind === "background" || value?.kind === "promoted")
+		return {
+			...meta,
+			kind: value.kind,
+			jobId: value.jobId,
+			timeoutMs: value.timeoutMs,
+		};
+	if (value?.kind === "foreground") {
+		const view = tool.presentResult?.(args, result);
+		if (view?.card === "terminal") {
+			const raw = result.content[0]?.text;
+			return {
+				...meta,
+				card: "terminal",
+				exitCode: view.exitCode,
+				signal: view.signal,
+				...(raw !== view.output &&
+					raw?.startsWith(view.output) && {
+						outputSuffix: raw.slice(view.output.length),
+					}),
+			};
+		}
+	}
+	return meta;
+}
+
 export function apply(ctx) {
 	ctx.effect(() => {
 		const lifetime = new AbortController();
@@ -141,48 +192,37 @@ export function apply(ctx) {
 							);
 							const { result } = batch.results[0];
 							const tool = ctx.tools.get(params.name, agent, toolSet);
-							const view = tool?.presentResult?.(params.arguments, result);
-							const value = result.value;
-							let details = view ? { ...result.meta, ...view } : result.meta;
-							if (
-								view?.card === "read" &&
-								Array.isArray(value?.lines) &&
-								isDeepStrictEqual(details.lines, value.lines)
-							) {
-								details.numLines = value.lines.length;
-								delete details.lines;
-								const body = view.content?.[0];
-								if (
-									view.content?.length === 1 &&
-									body.type === "text" &&
-									result.content.length === 1 &&
-									result.content[0].type === "text" &&
-									result.content[0].text ===
-										`<path>${view.path}</path>\n<type>file</type>\n<content>\n${body.text}\n</content>`
-								)
-									delete details.content;
+							const { value } = result;
+							const meta = displayMeta(
+								tool,
+								params.arguments,
+								result,
+								params.display,
+							);
+							const details = meta && { ...meta };
+							let structuredContent =
+								params.structured === false ? undefined : value;
+							const shared = {};
+							if (structuredContent && details)
+								for (const [key, field] of Object.entries(details)) {
+									const from = key === "answer" ? "content" : key;
+									if (
+										((field && typeof field === "object") ||
+											key === "answer") &&
+										isDeepStrictEqual(field, structuredContent[from])
+									) {
+										shared[key] = from;
+										delete details[key];
+									}
+								}
+							const written =
+								params.name === "write" &&
+								typeof params.arguments.content === "string" &&
+								structuredContent?.after === params.arguments.content;
+							if (written) {
+								const { after, ...rest } = structuredContent;
+								structuredContent = rest;
 							}
-							if (
-								view?.card === "terminal" &&
-								!batch.additionalContexts.length &&
-								result.content.length === 1 &&
-								result.content[0].type === "text" &&
-								details.output === result.content[0].text
-							)
-								delete details.output;
-							if (value?.kind === "background" || value?.kind === "promoted")
-								details = {
-									...result.meta,
-									kind: value.kind,
-									jobId: value.jobId,
-									timeoutMs: value.timeoutMs,
-								};
-							else if (value?.job)
-								details = {
-									...result.meta,
-									job: value.job,
-									outcome: value.outcome,
-								};
 							return {
 								content: await Promise.all(
 									[
@@ -203,9 +243,19 @@ export function apply(ctx) {
 										};
 									}),
 								),
-								isError: result.isError,
-								structuredContent: result.value,
+								isError:
+									result.isError ||
+									(categories.get(params.name) === "shell" &&
+										value?.kind === "foreground" &&
+										(value.timedOut === true ||
+											value.aborted === true ||
+											typeof value.signal === "string" ||
+											(typeof value.exitCode === "number" &&
+												value.exitCode !== 0))),
+								structuredContent,
 								details,
+								...(written && { written }),
+								...(Object.keys(shared).length && { shared }),
 							};
 						} finally {
 							if (current) {

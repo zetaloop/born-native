@@ -70,6 +70,8 @@ function start(
 							name: tool.name,
 							arguments: args,
 							token,
+							display: context?.display,
+							structured: context?.structured,
 							...(context?.update && { observe: true }),
 							...(tool.name === "web_search" && {
 								question: context?.userText?.(),
@@ -79,19 +81,15 @@ function start(
 					);
 					if (!record(result) || !Array.isArray(result.content))
 						throw new Error(`DSH returned no result for ${tool.name}`);
-					const value = result as unknown as Result;
-					const shell = value.structuredContent;
-					if (
-						tool.category === "shell" &&
-						record(shell) &&
-						shell.kind === "foreground" &&
-						(shell.timedOut === true ||
-							shell.aborted === true ||
-							typeof shell.signal === "string" ||
-							(typeof shell.exitCode === "number" && shell.exitCode !== 0))
-					)
-						return { ...value, isError: true };
-					return value;
+					const { written, shared, ...value } = result;
+					if (record(value.structuredContent)) {
+						if (written) value.structuredContent.after = args.content;
+						if (record(shared) && record(value.details))
+							for (const [key, from] of Object.entries(shared))
+								if (typeof from === "string")
+									value.details[key] = value.structuredContent[from];
+					}
+					return value as unknown as Result;
 				} finally {
 					prompts.delete(token);
 					updates.delete(token);

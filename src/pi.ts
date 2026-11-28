@@ -47,6 +47,7 @@ function definition(tool: NativeTool, cwd: string): ToolDefinition {
 			if (!record(args))
 				throw new Error(`Expected an argument object for ${tool.name}`);
 			const result = await tool.call(args, signal, {
+				display: "summary",
 				...(ctx.hasUI && {
 					confirm: (title: string, message: string) =>
 						ctx.ui.confirm(title, message, signal ? { signal } : undefined),
