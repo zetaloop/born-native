@@ -8,7 +8,12 @@ import {
 	type Settings,
 	selections,
 } from "./settings.ts";
-import type { ConversationText, NativeTool, Source } from "./source.ts";
+import type {
+	ConversationText,
+	ModelLookup,
+	NativeTool,
+	Source,
+} from "./source.ts";
 
 export function createSources(
 	settings: Settings,
@@ -27,9 +32,10 @@ export async function discover(
 	adapter: Source | undefined,
 	cwd: string,
 	choices: Choice[],
+	model?: ModelLookup,
 ) {
 	if (!adapter) throw new Error(`Unknown tool source: ${source}`);
-	const available = await adapter.tools(cwd, choices);
+	const available = await adapter.tools(cwd, choices, model);
 	const selected = new Set<NativeTool>();
 	for (const { category, name } of choices) {
 		const found = available.filter(
@@ -56,6 +62,7 @@ export async function catalogs(
 	provider: string,
 	sources: Record<string, Source>,
 	cwd: string,
+	model?: ModelLookup,
 ) {
 	const plan = selections(settings, provider);
 	return Promise.all(
@@ -72,6 +79,7 @@ export async function catalogs(
 								Object.hasOwn(sources, source) ? sources[source] : undefined,
 								cwd,
 								group,
+								model,
 							)
 						).selected,
 					);

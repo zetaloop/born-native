@@ -33,11 +33,13 @@ Each host uses its own model provider IDs. Select a source for a whole category,
 | -------- | --------------------------------------- | ---------------------------------------------------- | -------------- | ------------------------- |
 | `codex`  | `apply_patch`, `view_image`             | `exec_command`, `write_stdin`                        |                | `web.run`                 |
 | `claude` | `Read`, `Write`, `Edit`, `NotebookEdit` | `Bash`, `PowerShell`                                 | `Glob`, `Grep` | `WebSearch`, `WebFetch`   |
-| `dsh`    | `read`, `write`, `edit`                 | `bash`, `pwsh`, `job_list`, `job_output`, `job_kill` | `glob`, `grep` | `web_search`, `web_fetch` |
+| `dsh`    | `read`, `read_image`, `write`, `edit`   | `bash`, `pwsh`, `job_list`, `job_output`, `job_kill` | `glob`, `grep` | `web_search`, `web_fetch` |
 
 The top-level `shell` asks the source for `bash`, `pwsh` or `zsh`. Each source chooses the executable. Omit `shell` to use its default. An explicit shell tool or a Codex `shell` argument takes precedence. DSH offers the shells registered by its profile. Claude Code’s `Bash` tool on Windows requires Git Bash.
 
 Select `codex/web.run` for Codex standalone web search. It is exposed as `web_run`. Searches use the Codex provider and its web search settings; page references can be opened in later calls within the same session.
+
+`dsh/read_image` is available to models with image input.
 
 In DeepSeek Harness, selections apply to the agent’s direct tools or its PTC bindings, according to the active preset. Source processes inherit the same filtered environment as DSH stdio tools. A selected `dsh` source also receives the agent’s sandbox mode.
 

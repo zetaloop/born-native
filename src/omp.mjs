@@ -120,7 +120,13 @@ export default async function bornNative(omp) {
 			if (prior.original) registered.set(name, categories.get(name));
 			else registered.delete(name);
 		}
-		const groups = await catalogs(settings, next, sources, cwd);
+		const groups = await catalogs(
+			settings,
+			next?.provider,
+			sources,
+			cwd,
+			() => next,
+		);
 		for (const group of groups)
 			group.tools = group.tools.map((tool) => ({
 				...tool,
@@ -182,7 +188,7 @@ export default async function bornNative(omp) {
 		if (plan.errors.length) throw new Error(plan.errors.join("; "));
 	}
 	function refresh(context) {
-		const next = session.model?.provider;
+		const next = session.model;
 		if (requested === next) return queue;
 		requested = next;
 		queue = queue

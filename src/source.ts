@@ -51,6 +51,19 @@ export interface NativeTool {
 	): Promise<Result>;
 }
 export interface Source {
-	tools(cwd: string, choices: readonly Choice[]): Promise<NativeTool[]>;
+	tools(
+		cwd: string,
+		choices: readonly Choice[],
+		model?: ModelLookup,
+	): Promise<NativeTool[]>;
 	close?(): Promise<void>;
 }
+
+export interface ConsumerModel {
+	id: string;
+	input: readonly string[];
+}
+export type ModelLookup = () =>
+	| ConsumerModel
+	| undefined
+	| Promise<ConsumerModel | undefined>;

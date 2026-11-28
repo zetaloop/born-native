@@ -196,6 +196,16 @@ function attach(ctx, service, config) {
 			modelSelection.provider,
 			sessions.get(key),
 			cwd,
+			async () => {
+				const m = await ctx
+					.get("llm")
+					.resolveModelInfo(
+						modelSelection.provider,
+						modelSelection.model,
+						signal,
+					);
+				return { id: m.id, input: m.inputModalities ?? [] };
+			},
 		);
 		signal.throwIfAborted();
 		const candidates = new Set(),

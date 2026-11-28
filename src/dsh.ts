@@ -4,6 +4,7 @@ import { isShell, record, type Settings } from "./settings.ts";
 import type {
 	Confirm,
 	Json,
+	ModelLookup,
 	NativeTool,
 	Result,
 	Source,
@@ -58,66 +59,76 @@ function start(
 			})
 			.catch(() => {});
 	});
-	async function list(): Promise<NativeTool[]> {
+	async function list(lookup?: ModelLookup): Promise<NativeTool[]> {
 		const schemas = await rpc.request("tools/list", {});
 		if (!Array.isArray(schemas)) throw new Error("Invalid DSH tool catalog");
-		return schemas.map((tool) => ({
-			name: tool.name,
-			description: tool.description,
-			parameters: tool.parameters,
-			outputSchema: tool.outputSchema,
-			category: tool.category,
-			async project(
-				args: Record<string, unknown>,
-				value: Json,
-				signal: AbortSignal,
-			) {
-				const projection = await rpc.request(
-					"tools/project",
-					{ name: tool.name, arguments: args, value },
-					signal,
-				);
-				if (!record(projection) || !Array.isArray(projection.content))
-					throw new Error(`DSH returned no projection for ${tool.name}`);
-				return { ...projection, structuredContent: value } as Result;
-			},
-			async call(args, signal, context) {
-				const token = randomUUID();
-				if (context?.confirm) prompts.set(token, context.confirm);
-				if (context?.update) updates.set(token, context.update);
-				try {
-					const result = await rpc.request(
-						"tools/call",
-						{
-							name: tool.name,
-							arguments: args,
-							token,
-							display: context?.display,
-							structured: context?.structured,
-							...(context?.update && { observe: true }),
-							...(tool.name === "web_search" && {
-								question: context?.userText?.(),
-							}),
-						},
+		const model =
+			lookup && schemas.some((t) => t.name === "read_image")
+				? await lookup()
+				: undefined;
+		return schemas
+			.filter(
+				(t) =>
+					t.name !== "read_image" || !lookup || model?.input.includes("image"),
+			)
+			.map((tool) => ({
+				name: tool.name,
+				description: tool.description,
+				parameters: tool.parameters,
+				outputSchema: tool.outputSchema,
+				category: tool.category,
+				async project(
+					args: Record<string, unknown>,
+					value: Json,
+					signal: AbortSignal,
+				) {
+					const projection = await rpc.request(
+						"tools/project",
+						{ name: tool.name, arguments: args, value },
 						signal,
 					);
-					if (!record(result) || !Array.isArray(result.content))
-						throw new Error(`DSH returned no result for ${tool.name}`);
-					const { written, shared, ...value } = result;
-					if (record(value.structuredContent)) {
-						if (written) value.structuredContent.after = args.content;
-						if (record(shared) && record(value.details))
-							for (const [key, from] of Object.entries(shared))
-								if (typeof from === "string")
-									value.details[key] = value.structuredContent[from];
+					if (!record(projection) || !Array.isArray(projection.content))
+						throw new Error(`DSH returned no projection for ${tool.name}`);
+					return { ...projection, structuredContent: value } as Result;
+				},
+				async call(args, signal, context) {
+					const token = randomUUID();
+					if (context?.confirm) prompts.set(token, context.confirm);
+					if (context?.update) updates.set(token, context.update);
+					try {
+						const result = await rpc.request(
+							"tools/call",
+							{
+								name: tool.name,
+								arguments: args,
+								token,
+								display: context?.display,
+								structured: context?.structured,
+								...(tool.name === "read_image" && { model }),
+								...(context?.update && { observe: true }),
+								...(tool.name === "web_search" && {
+									question: context?.userText?.(),
+								}),
+							},
+							signal,
+						);
+						if (!record(result) || !Array.isArray(result.content))
+							throw new Error(`DSH returned no result for ${tool.name}`);
+						const { written, shared, ...value } = result;
+						if (record(value.structuredContent)) {
+							if (written) value.structuredContent.after = args.content;
+							if (record(shared) && record(value.details))
+								for (const [key, from] of Object.entries(shared))
+									if (typeof from === "string")
+										value.details[key] = value.structuredContent[from];
+						}
+						return value as unknown as Result;
+					} finally {
+						prompts.delete(token);
+						updates.delete(token);
 					}
-					return value as unknown as Result;
-				} finally {
-					prompts.delete(token);
-					updates.delete(token);
-				}
-			},
-		}));
+				},
+			}));
 	}
 	return { list, close: () => rpc.close() };
 }
@@ -128,7 +139,7 @@ export function dsh(
 ): Source {
 	const sessions = new Map<string, ReturnType<typeof start>>();
 	return {
-		async tools(cwd, choices) {
+		async tools(cwd, choices, model) {
 			const shellChoices = choices.filter((c) => c.category === "shell");
 			const shells = new Set(shellChoices.map((c) => c.name).filter(isShell));
 			const preferred =
@@ -143,13 +154,22 @@ export function dsh(
 				session = start(cwd, profiles, permissionMode, environment());
 				sessions.set(key, session);
 			}
-			const tools = await session.list().catch(async (error) => {
-				if (sessions.get(key) === session) {
-					sessions.delete(key);
-					await session.close();
-				}
-				throw error;
-			});
+			const tools = await session
+				.list(
+					choices.some(
+						(c) =>
+							c.category === "edit" && (!c.name || c.name === "read_image"),
+					)
+						? model
+						: undefined,
+				)
+				.catch(async (error) => {
+					if (sessions.get(key) === session) {
+						sessions.delete(key);
+						await session.close();
+					}
+					throw error;
+				});
 			if (preferred && !tools.some((t) => t.name === preferred))
 				throw new Error(`DSH offers no ${preferred} shell in this profile`);
 			return tools.filter((tool) =>

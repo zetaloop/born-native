@@ -3,9 +3,10 @@ import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
 
 export const name = "born-native";
-export const inject = ["appReady", "appExit", "agents", "tools"];
+export const inject = ["appReady", "appExit", "agents", "tools", "llm"];
 const categories = new Map([
 	["read", "edit"],
+	["read_image", "edit"],
 	["write", "edit"],
 	["edit", "edit"],
 	["glob", "grep"],
@@ -82,6 +83,18 @@ export function apply(ctx) {
 		let current;
 		let previousQuestion;
 		let observed;
+		ctx.llm.registerAdapter([modelSelection.provider], {
+			providerInfo: (id) => ({ id, name: id }),
+			providerRetryPolicy: () => undefined,
+			resolveModel: (provider, id) => ({
+				provider,
+				id,
+				name: current?.model?.id ?? id,
+				inputModalities: current?.model?.input?.includes("image")
+					? ["text", "image"]
+					: ["text"],
+			}),
+		});
 		ctx.on("session/event", (session, event) => {
 			if (
 				current &&
@@ -308,10 +321,9 @@ export function apply(ctx) {
 			return Promise.all(
 				blocks.map(async (block) => {
 					if (block.type !== "image") return block;
-					const image = await ctx.attachments.readImage(
-						block.attachment,
-						signal,
-					);
+					const image = await ctx
+						.get("attachments")
+						.readImage(block.attachment, signal);
 					return {
 						type: "image",
 						data: Buffer.from(image.data).toString("base64"),
@@ -326,6 +338,7 @@ export function apply(ctx) {
 					throw new Error("The DSH tool session requires in-memory storage");
 				handle = await ctx.agents.create({
 					sessionId: `born-native-${randomUUID()}`,
+					agentOptions: modelSelection,
 					meta: { cwd: process.cwd() },
 				});
 				const jobs = ctx.get("jobs");

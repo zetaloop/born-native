@@ -117,16 +117,9 @@ export default {
 										metadata,
 									});
 								yield* access({ input: args });
-								if (!state.tools.has(provider))
-									state.tools.set(
-										provider,
-										catalogs(settings, provider, state.sources, cwd),
-									);
-								const groups = yield* Effect.tryPromise({
-									try: () => state.tools.get(provider),
-									catch: failed,
-								});
-								const group = groups.find((g) => g.category === tool.category);
+								const group = state.tools
+									.get(provider)
+									?.groups.find((g) => g.category === tool.category);
 								const target = group?.tools.find(
 									(t) => t.name === tool.name && t.source === tool.source,
 								);
@@ -209,10 +202,26 @@ export default {
 						offered.set(key, event.tools[key]);
 						delete event.tools[key];
 					}
-					const groups = plans.get(event.model.providerID);
-					if (!groups) return;
+					const provider = event.model.providerID;
+					if (!plans.has(provider)) return;
 					const state = session(event.sessionID);
 					state.history = searchHistory(event.messages);
+					let entry = state.tools.get(provider);
+					if (entry?.model !== event.model.id) {
+						const run = Effect.runPromiseWith(yield* Effect.context());
+						const groups = yield* Effect.promise(() =>
+							catalogs(settings, provider, state.sources, cwd, async () => {
+								const { data } = await run(host.model.list());
+								const info = data.find(
+									(m) => m.providerID === provider && m.id === event.model.id,
+								);
+								return info && { id: info.id, input: info.capabilities.input };
+							}),
+						);
+						entry = { model: event.model.id, groups };
+						state.tools.set(provider, entry);
+					}
+					const groups = entry.groups;
 					const plugins = (yield* host.plugin.list()).data;
 					const pos = plugins.findIndex((p) => p.id === id);
 					// The editor exposes identity but not ownership. Only the first external plugin sees the built-in baseline.
@@ -233,15 +242,18 @@ export default {
 					if (enabled.has("execute")) registered.set("execute", "codemode");
 					const visible = new Map(
 						[...slots]
-							.filter(([key]) => offered.has(key))
-							.map(([key, s]) => [s.tool, offered.get(key)]),
+							.filter(([key, s]) => s.provider === provider && offered.has(key))
+							.map(([key, s]) => [
+								`${s.tool.source}/${s.tool.name}`,
+								offered.get(key),
+							]),
 					);
 					const plan = loadout(
 						groups.map((g) => ({
 							...g,
 							error:
 								g.error ??
-								(g.tools.some((t) => !visible.has(t))
+								(g.tools.some((t) => !visible.has(`${t.source}/${t.name}`))
 									? `OpenCode did not admit all ${g.category} tools`
 									: undefined),
 						})),
@@ -251,7 +263,7 @@ export default {
 					for (const name of enabled)
 						if (!plan.active.has(name)) delete event.tools[name];
 					for (const [name, t] of plan.tools)
-						event.tools[name] = visible.get(t);
+						event.tools[name] = visible.get(`${t.source}/${t.name}`);
 					for (const error of plan.errors)
 						if (!state.warnings.has(error)) {
 							state.warnings.add(error);

@@ -157,12 +157,15 @@ export function registerSources(
 	let revision = 0;
 	let clearLoading: (() => void) | undefined;
 
-	async function select(ctx: ExtensionContext, provider: string | undefined) {
+	async function select(
+		ctx: ExtensionContext,
+		model: ExtensionContext["model"],
+	) {
 		if (!host) return;
 		const { session, configured } = host;
 		const current = ++revision;
 		clearLoading?.();
-		const plan = selections(settings, provider);
+		const plan = selections(settings, model?.provider);
 		const pending = new Set<string>();
 		if (ctx.hasUI) {
 			let animation: NodeJS.Timeout | undefined;
@@ -205,6 +208,7 @@ export function registerSources(
 								Object.hasOwn(sources, source) ? sources[source] : undefined,
 								ctx.cwd,
 								group,
+								() => model,
 							);
 						} finally {
 							pending.delete(label);
@@ -366,10 +370,10 @@ export function registerSources(
 			session,
 			configured: builtinSelection(session, ctx.cwd, event.reason === "reload"),
 		};
-		await select(ctx, ctx.model?.provider);
+		await select(ctx, ctx.model);
 	});
-	pi.on("model_select", (event, ctx) => select(ctx, event.model.provider));
-	pi.on("session_tree", (_event, ctx) => select(ctx, ctx.model?.provider));
+	pi.on("model_select", (event, ctx) => select(ctx, event.model));
+	pi.on("session_tree", (_event, ctx) => select(ctx, ctx.model));
 	pi.on("session_shutdown", async () => {
 		revision++;
 		host = undefined;
