@@ -467,6 +467,10 @@ function renderers(name: string, cwd: string): ToolRenderers {
 			return {
 				renderCall(raw, theme, ctx) {
 					const args = argumentsOf(raw);
+					const yieldTime =
+						typeof args.yield_time_ms === "number"
+							? `yield ${args.yield_time_ms} ms`
+							: "";
 					if (name === "write_stdin")
 						return new Text(
 							title(
@@ -479,11 +483,12 @@ function renderers(name: string, cwd: string): ToolRenderers {
 									typeof args.chars === "string" && args.chars
 										? ` ← ${JSON.stringify(args.chars)}`
 										: "  wait",
-								),
+								) +
+								(yieldTime ? theme.fg("muted", ` (${yieldTime})`) : ""),
 							0,
 							0,
 						);
-					const timeoutMs = args.timeoutMs ?? args.timeout;
+					const timeoutMs = args.timeout_ms ?? args.timeoutMs ?? args.timeout;
 					const shellArgs = {
 						command: args.cmd ?? args.command,
 						timeout:
@@ -492,10 +497,9 @@ function renderers(name: string, cwd: string): ToolRenderers {
 					const notes = [pathLabel(args.workdir, ctx.cwd)];
 					if (ctx.expanded && typeof args.description === "string")
 						notes.push(text(args.description));
-					if (name === "exec_command" && ctx.expanded) {
+					if (name === "exec_command") {
 						if (args.tty === true) notes.push("PTY");
-						if (typeof args.yield_time_ms === "number")
-							notes.push(`yield ${args.yield_time_ms} ms`);
+						if (yieldTime) notes.push(yieldTime);
 					}
 					const call = renderCall(shellArgs, theme, {
 						...ctx,
