@@ -26,7 +26,7 @@ interface Invocation {
 		command?: string;
 		actions?: unknown[];
 		changes?: unknown[];
-		results?: unknown[];
+		resultCount?: number;
 	};
 	output: string;
 	process?: { callId: string; command: string };
@@ -377,7 +377,7 @@ async function start(
 			item.id === active.id &&
 			Array.isArray(item.results)
 		) {
-			active.details = { results: item.results };
+			active.details = { resultCount: item.results.length };
 		} else if (
 			message.method === "item/completed" &&
 			item.type === "fileChange"

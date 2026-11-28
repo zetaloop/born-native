@@ -106,11 +106,10 @@ export function toolRenderers({ name, category }, cwd) {
 				if (
 					name === "web_run" &&
 					!expanded &&
-					Array.isArray(data.results) &&
-					data.results.length > 1 &&
+					data.resultCount > 1 &&
 					args.search_query
 				)
-					return caption(`${data.results.length} results`);
+					return caption(`${data.resultCount} results`);
 				return [
 					...nodes,
 					jsx("md", { text: expanded ? output : preview(output) }),

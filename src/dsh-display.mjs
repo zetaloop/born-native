@@ -89,8 +89,12 @@ export function presentation(tool, args, result, cwd) {
 		}
 	}
 	if (category === "grep" || category === "search") {
-		if (name === "web_run" && args.search_query && Array.isArray(data.results))
-			row.summarySuffix = `${data.results.length} results`;
+		if (
+			name === "web_run" &&
+			args.search_query &&
+			typeof data.resultCount === "number"
+		)
+			row.summarySuffix = `${data.resultCount} results`;
 	}
 	return { bornNative: row };
 }

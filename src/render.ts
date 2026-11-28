@@ -556,13 +556,13 @@ function renderers(name: string, cwd: string): ToolRenderers {
 						!options.expanded &&
 						!ctx.isError &&
 						record(result.details) &&
-						Array.isArray(result.details.results) &&
+						typeof result.details.resultCount === "number" &&
 						record(ctx.args) &&
 						(ctx.args.search_query ||
 							ctx.args.image_query ||
 							ctx.args.literature_search_query)
 					) {
-						const count = result.details.results.length;
+						const count = result.details.resultCount;
 						if (count > 1)
 							return new Text(theme.fg("muted", `${count} results`), 0, 0);
 					}
