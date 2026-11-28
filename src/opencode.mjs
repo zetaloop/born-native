@@ -310,6 +310,34 @@ export default {
 							)
 						: undefined;
 					if (scope) scope.program = program;
+					if (
+						enabled.has("execute") &&
+						(!plan.active.has("execute") || plan.tools.has("execute"))
+					) {
+						for (const part of event.system) {
+							const metadata = part.metadata?.experimental;
+							const sources = metadata?.instructions;
+							const catalog = sources?.find((s) => s.key === "core/codemode");
+							if (!catalog) continue;
+							// Other plugins may already have edited the assembled text.
+							part.text = part.text.replace(catalog.text, "").trim();
+							part.metadata = {
+								...part.metadata,
+								experimental: {
+									...metadata,
+									instructions: sources.filter((s) => s !== catalog),
+								},
+							};
+						}
+						event.messages = event.messages.filter((m) => {
+							const sources = m.metadata?.instructionSources;
+							return !(
+								m.metadata?.notice === "instructions" &&
+								sources?.length === 1 &&
+								sources[0] === "core/codemode"
+							);
+						});
+					}
 					for (const name of enabled)
 						if (!plan.active.has(name)) delete event.tools[name];
 					for (const [name, t] of plan.tools) {
