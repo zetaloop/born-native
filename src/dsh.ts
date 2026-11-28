@@ -8,14 +8,17 @@ const patch = (name: string) => fileURLToPath(new URL(name, import.meta.url));
 function start(
 	cwd: string,
 	shells: ("bash" | "pwsh")[],
-	permissionMode: string,
+	permissionMode: string | undefined,
 ) {
 	const args = ["acp", "--patch", patch("dsh.patch.yml")];
 	for (const shell of shells)
 		args.push("--patch", patch(`dsh-${shell}.patch.yml`));
 	const prompts = new Map<string, Confirm>();
 	const updates = new Map<string, Update>();
-	const env = { ...process.env, DSH_PERMISSION_MODE: permissionMode };
+	const env = {
+		...process.env,
+		...(permissionMode && { DSH_PERMISSION_MODE: permissionMode }),
+	};
 	const rpc = new Stdio("dsh", args, { cwd, env }, (message) => {
 		if (!record(message.params)) return;
 		if (
@@ -96,7 +99,7 @@ function start(
 	}
 	return { list, close: () => rpc.close() };
 }
-export function dsh(settings: Settings, permissionMode: string): Source {
+export function dsh(settings: Settings, permissionMode?: string): Source {
 	const sessions = new Map<string, ReturnType<typeof start>>();
 	return {
 		async tools(cwd, choices) {

@@ -1,0 +1,232 @@
+import { createSources, loadout, searchHistory } from "./catalog.ts";
+import { readSettings } from "./settings.ts";
+
+const builtins = {
+	edit: ["read", "write", "edit", "ast_edit"],
+	shell: ["bash"],
+	grep: ["grep", "glob", "find", "ast_grep"],
+	search: ["web_search"],
+	codemode: ["eval"],
+};
+const categories = new Map(
+	Object.entries(builtins).flatMap(([category, names]) =>
+		names.map((name) => [name, category]),
+	),
+);
+
+// The extension facade exposes metadata. The session owns the live implementations and shell mounts.
+function hostSession(omp) {
+	const prototype = omp.pi.AgentSession.prototype,
+		original = prototype.getAllToolInfos;
+	let session;
+	try {
+		prototype.getAllToolInfos = function () {
+			session = this;
+			return original.call(this);
+		};
+		omp.getAllTools();
+	} finally {
+		prototype.getAllToolInfos = original;
+	}
+	if (!session) throw new Error("Cannot access OMP's session tool registry");
+	return session;
+}
+
+function definition(tool) {
+	return {
+		name: tool.name,
+		label: tool.name,
+		description: tool.description,
+		parameters: tool.parameters,
+		defaultInactive: true,
+		loadMode: "essential",
+		...(tool.grammar && {
+			customFormat: { syntax: "lark", definition: tool.grammar },
+		}),
+		async execute(_id, args, signal, update, ctx) {
+			const history = () =>
+				searchHistory(
+					ctx.sessionManager
+						.getBranch()
+						.filter((e) => e.type === "message")
+						.map((e) => e.message),
+				);
+			const result = await tool.call(args, signal, {
+				update,
+				searchHistory: history,
+				userText: () => history().at(-1)?.text,
+				...(ctx.hasUI && {
+					confirm: (title, message) =>
+						ctx.ui.confirm(title, message, { signal }),
+				}),
+			});
+			return { ...result, details: result.details };
+		},
+	};
+}
+
+export default async function bornNative(omp) {
+	const settings = await readSettings("omp");
+	if (!Object.keys(settings.providers ?? {}).length) return;
+	let session, registry, sources, unsubscribe, requested;
+	const changed = new Map(),
+		owned = new Map();
+	let queue = Promise.resolve();
+
+	function restore(enabled, mounted) {
+		for (const [name, prior] of owned) {
+			if (omp.extension.tools.get(name) === prior.registration)
+				omp.extension.tools.delete(name);
+			if (registry.get(name) !== prior.installed) {
+				changed.delete(name);
+				continue;
+			}
+			if (prior.original) registry.set(name, prior.original);
+			else registry.delete(name);
+			session.setToolBuiltIn(name, !!prior.original);
+		}
+		for (const [name, prior] of changed) {
+			if (prior.enabled) enabled.add(name);
+			else enabled.delete(name);
+			if (prior.mounted) mounted.add(name);
+			else mounted.delete(name);
+		}
+		changed.clear();
+		owned.clear();
+	}
+
+	async function select(next, cwd) {
+		const enabled = new Set(session.getEnabledToolNames()),
+			mounted = new Set(session.getMountedToolCommandNames());
+		for (const [name, prior] of changed)
+			if (prior.enabled) enabled.add(name);
+			else enabled.delete(name);
+		const registered = new Map(
+			omp
+				.getAllTools()
+				.map((t) => [
+					t.name,
+					t.sourceInfo.source === "builtin"
+						? categories.get(t.name)
+						: undefined,
+				]),
+		);
+		for (const [name, prior] of owned) {
+			if (registry.get(name) !== prior.installed) continue;
+			if (prior.original) registered.set(name, categories.get(name));
+			else registered.delete(name);
+		}
+		const plan = await loadout(
+			settings,
+			next,
+			sources,
+			cwd,
+			registered,
+			enabled,
+		);
+		if (
+			!owned.size &&
+			!changed.size &&
+			!plan.tools.size &&
+			enabled.size === plan.active.size &&
+			[...enabled].every((n) => plan.active.has(n))
+		) {
+			if (plan.errors.length) throw new Error(plan.errors.join("; "));
+			return;
+		}
+		restore(enabled, mounted);
+		const remember = (name) => {
+			if (!changed.has(name))
+				changed.set(name, {
+					enabled: enabled.has(name),
+					mounted: mounted.has(name),
+				});
+		};
+		try {
+			for (const [name, tool] of plan.tools) {
+				remember(name);
+				const original = registry.get(name);
+				const def = definition(tool);
+				omp.registerTool(def);
+				const registration = omp.extension.tools.get(name);
+				const installed = registry.get(name);
+				if (
+					!installed ||
+					installed === original ||
+					session.extensionRunner.getRegisteredTool(name) !== registration
+				) {
+					if (registration?.definition === def)
+						omp.extension.tools.delete(name);
+					throw new Error(`OMP did not accept ${name}`);
+				}
+				owned.set(name, { original, installed, registration });
+			}
+			for (const n of new Set([...enabled, ...plan.active]))
+				if (enabled.has(n) !== plan.active.has(n)) remember(n);
+			// setActiveTools drains OMP's asynchronous extension registrations.
+			await omp.setActiveTools([...plan.active]);
+			await session.setActiveToolPresentation(
+				[...plan.active],
+				[...mounted].filter((n) => plan.active.has(n) && !owned.has(n)),
+				true,
+			);
+		} catch (error) {
+			restore(enabled, mounted);
+			await session.setActiveToolPresentation([...enabled], [...mounted], true);
+			throw error;
+		}
+		if (plan.errors.length) throw new Error(plan.errors.join("; "));
+	}
+	function refresh(context) {
+		const next = session.model?.provider;
+		if (requested === next) return queue;
+		requested = next;
+		queue = queue
+			.catch(() => {})
+			.then(async () => {
+				if (next !== requested) return;
+				await session.runToolRegistryMutation(() => select(next, context.cwd));
+			});
+		return queue;
+	}
+	async function close() {
+		unsubscribe?.();
+		unsubscribe = undefined;
+		await queue.catch(() => {});
+		if (session && (changed.size || owned.size)) {
+			const enabled = new Set(session.getEnabledToolNames()),
+				mounted = new Set(session.getMountedToolCommandNames());
+			restore(enabled, mounted);
+			await session.setActiveToolPresentation([...enabled], [...mounted], true);
+		}
+		await Promise.all(Object.values(sources ?? {}).map((s) => s.close()));
+		sources = requested = undefined;
+		queue = Promise.resolve();
+	}
+	async function start(_event, context) {
+		await close();
+		session = hostSession(omp);
+		if (session.restrictToolNames) return;
+		registry = session
+			.getAllToolNames()
+			.filter((n) => session.hasBuiltInTool(n))
+			.map((n) => session.getToolByName(n)?.session?.toolRegistry)
+			.find((r) => r instanceof Map);
+		if (!registry)
+			throw new Error("OMP did not expose this session's tool registry");
+		sources = createSources(settings);
+		unsubscribe = session.subscribe((event) => {
+			if (event.type === "model_changed")
+				void refresh(context).catch((error) =>
+					context.ui.notify(String(error), "error"),
+				);
+		});
+		await refresh(context);
+	}
+	omp.on("session_start", start);
+	omp.on("session_switch", start);
+	omp.on("before_agent_start", async (_event, context) => {
+		if (sources) await refresh(context);
+	});
+	omp.on("session_shutdown", close);
+}

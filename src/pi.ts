@@ -4,6 +4,7 @@ import {
 	type ExtensionContext,
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { discover, searchHistory } from "./catalog.ts";
 import { toolRenderers } from "./render.ts";
 import {
 	type Category,
@@ -13,7 +14,7 @@ import {
 	type Settings,
 	selections,
 } from "./settings.ts";
-import type { ConversationText, NativeTool, Source } from "./source.ts";
+import type { NativeTool, Source } from "./source.ts";
 
 const builtins: Record<Category, readonly string[]> = {
 	edit: ["read", "write", "edit"],
@@ -63,26 +64,12 @@ function definition(tool: NativeTool, cwd: string): ToolDefinition {
 								.join("\n");
 				},
 				searchHistory() {
-					const history: ConversationText[] = [];
-					let users = 0;
-					for (const entry of ctx.sessionManager.getBranch().reverse()) {
-						if (entry.type !== "message") continue;
-						const { role } = entry.message;
-						if (role !== "user" && role !== "assistant") continue;
-						const { content } = entry.message;
-						if (role === "assistant" && !users) continue;
-						const text =
-							typeof content === "string"
-								? content
-								: content
-										.filter((b) => b.type === "text")
-										.map((b) => b.text)
-										.join("\n");
-						if (!text) continue;
-						history.unshift({ role, text });
-						if (role === "user" && ++users === 2) break;
-					}
-					return history;
+					return searchHistory(
+						ctx.sessionManager
+							.getBranch()
+							.filter((e) => e.type === "message")
+							.map((e) => e.message),
+					);
 				},
 				...(update && {
 					update: (result) => update({ ...result, details: result.details }),
@@ -140,36 +127,6 @@ function restored(ctx: ExtensionContext): Changes {
 			return { removed, added };
 	}
 	return { removed: [], added: [] };
-}
-
-async function discover(
-	source: string,
-	adapter: Source | undefined,
-	cwd: string,
-	choices: Choice[],
-) {
-	if (!adapter) throw new Error(`Unknown tool source: ${source}`);
-	const available = await adapter.tools(cwd, choices);
-	const selected = new Set<NativeTool>();
-	for (const { category, name } of choices) {
-		const found = available.filter(
-			(tool) => tool.category === category && (!name || tool.name === name),
-		);
-		if (!found.length)
-			throw new Error(
-				`${source} offers no ${name ?? category} tool in this session`,
-			);
-		for (const tool of found) selected.add(tool);
-	}
-	// Pi declares flat function names, including on providers that disallow dots.
-	return {
-		source,
-		selected: Array.from(selected, (tool) =>
-			tool.name.includes(".")
-				? { ...tool, name: tool.name.replaceAll(".", "_") }
-				: tool,
-		),
-	};
 }
 
 export function registerSources(

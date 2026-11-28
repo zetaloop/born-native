@@ -19,6 +19,11 @@
 			"./src/index.ts"
 		]
 	},
+	"omp": {
+		"extensions": [
+			"./src/omp.mjs"
+		]
+	},
 	"scripts": {
 		"format": "biome check --write .",
 		"check": "biome check --error-on-warnings . && tsc --noEmit"
