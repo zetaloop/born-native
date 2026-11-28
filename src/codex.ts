@@ -21,6 +21,7 @@ interface Invocation {
 
 const toolCategories = {
 	apply_patch: "edit",
+	view_image: "edit",
 	exec_command: "shell",
 	write_stdin: "shell",
 } as const;
@@ -114,9 +115,25 @@ async function start(cwd: string, settings: Settings) {
 			else if (Array.isArray(output))
 				active.result = {
 					content: output.map((block) => {
-						if (!record(block) || typeof block.text !== "string")
-							throw new Error("Unexpected Codex tool content");
-						return { type: "text", text: block.text };
+						if (record(block)) {
+							if (typeof block.text === "string")
+								return { type: "text", text: block.text };
+							if (
+								block.type === "input_image" &&
+								typeof block.image_url === "string"
+							) {
+								const prefix = /^data:(image\/[\w.+-]+);base64,/.exec(
+									block.image_url,
+								);
+								if (prefix?.[1])
+									return {
+										type: "image",
+										mimeType: prefix[1],
+										data: block.image_url.slice(prefix[0].length),
+									};
+							}
+						}
+						throw new Error("Unexpected Codex tool content");
 					}),
 				};
 		}

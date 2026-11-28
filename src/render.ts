@@ -192,6 +192,7 @@ export function toolRenderers(name: string, cwd: string): ToolRenderers {
 				},
 			};
 		}
+		case "view_image":
 		case "Read":
 			return builtIn(createReadToolDefinition, cwd);
 		case "write": {

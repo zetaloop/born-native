@@ -27,7 +27,7 @@ Each host uses its own model provider IDs. Select a source for a whole category,
 
 | Source   | `edit`                                  | `shell`                                              | `grep`         | `search`                  |
 | -------- | --------------------------------------- | ---------------------------------------------------- | -------------- | ------------------------- |
-| `codex`  | `apply_patch`                           | `exec_command`, `write_stdin`                        |                |                           |
+| `codex`  | `apply_patch`, `view_image`             | `exec_command`, `write_stdin`                        |                |                           |
 | `claude` | `Read`, `Write`, `Edit`, `NotebookEdit` | `Bash`, `PowerShell`                                 | `Glob`, `Grep` | `WebSearch`, `WebFetch`   |
 | `dsh`    | `read`, `write`, `edit`                 | `bash`, `pwsh`, `job_list`, `job_output`, `job_kill` | `glob`, `grep` | `web_search`, `web_fetch` |
 
