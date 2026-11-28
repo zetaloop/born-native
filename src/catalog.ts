@@ -1,6 +1,7 @@
 import { claude } from "./claude.ts";
 import { codex } from "./codex.ts";
 import { dsh } from "./dsh.ts";
+import { pi } from "./pi-source.ts";
 import {
 	type Category,
 	type Choice,
@@ -24,6 +25,7 @@ export function createSources(
 		codex: codex(settings, environment),
 		claude: claude(settings, environment),
 		dsh: dsh(settings, permissionMode, environment),
+		pi: pi(settings, environment),
 	};
 }
 

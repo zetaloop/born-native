@@ -26,9 +26,13 @@ const builtins: Record<Category, readonly string[]> = {
 };
 const managedBuiltins = new Set(Object.values(builtins).flat());
 
-function definition(tool: NativeTool, cwd: string): ToolDefinition {
+function definition(
+	tool: NativeTool,
+	cwd: string,
+	source: string,
+): ToolDefinition {
 	return {
-		...toolRenderers(tool.name, cwd),
+		...toolRenderers(tool.name, cwd, source),
 		name: tool.name,
 		label: tool.name,
 		description: tool.description,
@@ -335,7 +339,7 @@ export function registerSources(
 			const pending = new Set<ToolDefinition>();
 			try {
 				for (const { source, tool } of group) {
-					const native = definition(tool, ctx.cwd);
+					const native = definition(tool, ctx.cwd, source);
 					pending.add(native);
 					pi.registerTool(native);
 					if (session.getToolDefinition(tool.name) !== native)

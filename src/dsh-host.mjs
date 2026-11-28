@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
 import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
@@ -44,6 +45,7 @@ function attach(ctx, service, config) {
 	const agents = new Map();
 	const failures = new WeakMap();
 	const projections = new WeakMap();
+	const postCall = new AsyncLocalStorage();
 
 	// Use the Host's image admission, attachment store and PTC output contract.
 	const host = createRequire(process.argv[1]);
@@ -320,7 +322,7 @@ function attach(ctx, service, config) {
 		const unproject = ctx.on(
 			"tools/post-execute",
 			async (exec, _result, next) => {
-				const decision = await next();
+				const decision = await postCall.run(exec, next);
 				if (decision.kind === "accept" && Object.hasOwn(decision, "value"))
 					await project(exec, decision.value);
 				return decision;
@@ -330,12 +332,35 @@ function attach(ctx, service, config) {
 		const unlisten = ctx.on("agent/disposed", ({ agent }) => close(agent));
 		const prevRegister = Object.getOwnPropertyDescriptor(service, "register");
 		const prevResolve = Object.getOwnPropertyDescriptor(service, "resolve");
+		const prevGet = Object.getOwnPropertyDescriptor(service, "get"),
+			get = service.get;
+		// First-party post-execute hooks check their definition's identity with an unqualified get().
+		function current(name, scope, step) {
+			const exec = postCall.getStore();
+			return get.call(
+				this,
+				name,
+				scope,
+				step ??
+					(exec &&
+					exec.name === name &&
+					exec.agent === scope &&
+					routes.has(exec.toolSet)
+						? exec.toolSet
+						: undefined),
+			);
+		}
 		service.register = track;
 		service.resolve = select;
+		service.get = current;
 		return async () => {
 			unwatch();
 			unproject();
 			unlisten();
+			if (service.get === current) {
+				if (prevGet) Object.defineProperty(service, "get", prevGet);
+				else delete service.get;
+			}
 			if (service.register === track) {
 				if (prevRegister)
 					Object.defineProperty(service, "register", prevRegister);

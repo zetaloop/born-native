@@ -1,7 +1,9 @@
 import {
 	createBashToolDefinition,
+	createEditToolDefinition,
 	createFindToolDefinition,
 	createGrepToolDefinition,
+	createLsToolDefinition,
 	createPowerShellToolDefinition,
 	createReadToolDefinition,
 	createWriteToolDefinition,
@@ -29,6 +31,8 @@ import { record } from "./settings.ts";
 
 type Builtin =
 	| typeof createReadToolDefinition
+	| typeof createEditToolDefinition
+	| typeof createLsToolDefinition
 	| typeof createWriteToolDefinition
 	| typeof createFindToolDefinition
 	| typeof createGrepToolDefinition
@@ -629,7 +633,25 @@ function renderers(name: string, cwd: string): ToolRenderers {
 	}
 }
 
-export function toolRenderers(name: string, cwd: string): ToolRenderers {
+export function toolRenderers(
+	name: string,
+	cwd: string,
+	source?: string,
+): ToolRenderers {
+	if (source === "pi") {
+		const factories = {
+			read: createReadToolDefinition,
+			write: createWriteToolDefinition,
+			edit: createEditToolDefinition,
+			ls: createLsToolDefinition,
+			find: createFindToolDefinition,
+			grep: createGrepToolDefinition,
+			bash: createBashToolDefinition,
+			powershell: createPowerShellToolDefinition,
+		};
+		if (Object.hasOwn(factories, name))
+			return builtIn(factories[name as keyof typeof factories], cwd);
+	}
 	const base = renderers(name, cwd);
 	const render = base.renderResult;
 	if (!render) return base;

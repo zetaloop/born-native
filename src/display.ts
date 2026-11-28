@@ -253,7 +253,8 @@ export function fileChanges(
 	data: Record<string, unknown>,
 	args: Record<string, unknown>,
 ): FileChange[] {
-	const path = text(args.file_path ?? args.notebook_path);
+	const path = text(args.file_path ?? args.notebook_path ?? args.path);
+	if (typeof data.patch === "string") return [{ path, unified: data.patch }];
 	if (Array.isArray(data.changes))
 		return data.changes.flatMap((c): FileChange[] => {
 			if (!record(c) || !record(c.kind) || typeof c.diff !== "string")
