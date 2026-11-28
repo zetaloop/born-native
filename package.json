@@ -6,6 +6,7 @@
 	"main": "./dist/dsh-host.mjs",
 	"exports": {
 		".": "./dist/dsh-host.mjs",
+		"./server": "./src/opencode.mjs",
 		"./client": "./src/dsh-client.js"
 	},
 	"license": "MIT",

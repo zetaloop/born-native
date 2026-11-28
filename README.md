@@ -6,9 +6,11 @@ The tools your model was built to use, in the harness you choose.
 
 From this checkout, run `pnpm install`, then `pi install .` for Pi or `omp plugin link .` for Oh My Pi. Install the CLI for each source you select (`codex`, `claude` or `dsh`). Each source uses its own local configuration and credentials.
 
+For OpenCode, add the checkout's file URL to `plugins` in `opencode.json`. List Born Native before other external plugins to let it identify built-in tools for replacement. Tools changed by another plugin keep their definitions.
+
 For DeepSeek Harness, run `pnpm build`, then `dsh plugin --profile web add <absolute-checkout-path>` with the profile you use.
 
-Create `~/.config/born-native/config.json`, or `$XDG_CONFIG_HOME/born-native/config.json` when `XDG_CONFIG_HOME` is set. Use the `pi`, `omp` or `dsh` section for the corresponding host.
+Create `~/.config/born-native/config.json`, or `$XDG_CONFIG_HOME/born-native/config.json` when `XDG_CONFIG_HOME` is set. Use the `pi`, `omp`, `opencode` or `dsh` section for the corresponding host.
 
 ```json
 {
@@ -38,3 +40,5 @@ The top-level `shell` asks the source for `bash`, `pwsh` or `zsh`. Each source c
 Select `codex/web.run` for Codex standalone web search. It is exposed as `web_run`. Searches use the Codex provider and its web search settings; page references can be opened in later calls within the same session.
 
 In DeepSeek Harness, selections apply to the agent’s direct tools or its PTC bindings, according to the active preset. Source processes inherit the same filtered environment as DSH stdio tools. A selected `dsh` source also receives the agent’s sandbox mode.
+
+In OpenCode, selections apply to direct model calls. OpenCode's own `execute` programs keep their native tool catalog. Imported tools run in the session's location directory and use permission actions named `born_native_<source>_<tool>`.
