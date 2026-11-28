@@ -48,4 +48,4 @@ An explicit `pi` selection uses the Pi SDK and its file and shell settings in ev
 
 In DeepSeek Harness, selections apply to the agent’s direct tools or its PTC bindings, according to the active preset. In a PTC preset, selecting another Code Mode replaces `run_code`; ordinary tools remain available only inside programs. Source processes inherit the same filtered environment as DSH stdio tools. A selected `dsh` source also receives the agent’s sandbox mode.
 
-In OpenCode, selections apply to direct model calls. OpenCode's own `execute` programs keep their native tool catalog. Imported tools run in the session's location directory and use permission actions named `born_native_<source>_<tool>`.
+OpenCode’s built-in `execute` keeps its native catalog. A selected Code Mode uses the current request’s tool snapshot and applies the configured sources to its program bindings. Imported tools run in the session’s location directory and use permission actions named `born_native_<source>_<tool>`.

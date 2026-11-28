@@ -1,6 +1,12 @@
 import { Tool } from "@opencode/plugin/effect";
 import { Effect, Stream } from "effect";
 import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
+import {
+	currentProgram,
+	programFor,
+	requestPrograms,
+} from "./opencode-program.mjs";
+import { programCatalog } from "./program.ts";
 import { readSettings } from "./settings.ts";
 
 const id = "@zetaloop/born-native";
@@ -54,6 +60,11 @@ export default {
 				yield* Effect.promise(() => close(templates));
 			}
 
+			const programScopes = [...slots.values()].some(
+				({ tool }) => tool.category === "codemode",
+			)
+				? yield* requestPrograms(host)
+				: undefined;
 			function session(sid) {
 				let state = sessions.get(sid);
 				if (!state) {
@@ -96,7 +107,11 @@ export default {
 						description: tool.description,
 						input: tool.parameters,
 						...(tool.grammar && {
-							freeform: { type: "lark", field: "input", grammar: tool.grammar },
+							freeform: {
+								type: "lark",
+								field: Object.keys(tool.parameters.properties)[0],
+								grammar: tool.grammar,
+							},
 						}),
 						options: { codemode: false, permission: action },
 						execute: (args, call) =>
@@ -117,6 +132,11 @@ export default {
 										metadata,
 									});
 								yield* access({ input: args });
+								const run = Effect.runPromiseWith(yield* Effect.context());
+								const program =
+									tool.category === "codemode"
+										? (yield* currentProgram)?.bind(call, run)
+										: undefined;
 								const group = state.tools
 									.get(provider)
 									?.groups.find((g) => g.category === tool.category);
@@ -133,6 +153,7 @@ export default {
 										target.call(args, signal, {
 											display: "summary",
 											structured: false,
+											...(program && { program }),
 											searchHistory: () => state.history,
 											userText: () => state.history.at(-1)?.text,
 											confirm: async (title, message) => {
@@ -248,22 +269,60 @@ export default {
 								offered.get(key),
 							]),
 					);
-					const plan = loadout(
-						groups.map((g) => ({
-							...g,
-							error:
-								g.error ??
-								(g.tools.some((t) => !visible.has(`${t.source}/${t.name}`))
-									? `OpenCode did not admit all ${g.category} tools`
-									: undefined),
-						})),
-						registered,
-						enabled,
+					const scope = programScopes?.get(event.messages);
+					const admitted = groups.map((g) => ({
+						...g,
+						error:
+							g.error ??
+							(g.category === "codemode" &&
+							g.tools.length &&
+							(!enabled.has("execute") || !scope?.snapshot?.codeModeCatalog)
+								? "OpenCode did not admit Code Mode"
+								: undefined) ??
+							(g.tools.some((t) => !visible.has(`${t.source}/${t.name}`))
+								? `OpenCode did not admit all ${g.category} tools`
+								: undefined),
+					}));
+					const plan = loadout(admitted, registered, enabled);
+					const controls = [...plan.tools.values()].filter(
+						(t) => t.category === "codemode",
 					);
+					const keys = new Map(
+						[...slots]
+							.filter(([k, s]) => s.provider === provider && offered.has(k))
+							.map(([k, s]) => [`${s.tool.source}/${s.tool.name}`, k]),
+					);
+					const program = controls.length
+						? yield* programFor(
+								scope.snapshot,
+								admitted,
+								registered,
+								new Map(
+									[...plan.tools.values()].map((t) => [
+										t,
+										keys.get(`${t.source}/${t.name}`),
+									]),
+								),
+							)
+						: undefined;
+					if (scope) scope.program = program;
 					for (const name of enabled)
 						if (!plan.active.has(name)) delete event.tools[name];
-					for (const [name, t] of plan.tools)
+					for (const [name, t] of plan.tools) {
+						if (
+							program &&
+							t.category !== "codemode" &&
+							[...program.nested].some(
+								(n) => registered.get(n) === t.category,
+							) &&
+							![...enabled].some((n) => registered.get(n) === t.category)
+						)
+							continue;
 						event.tools[name] = visible.get(`${t.source}/${t.name}`);
+						if (program && t.category === "codemode")
+							event.tools[name].description +=
+								`\n\n${programCatalog(program.tools)}`;
+					}
 					for (const error of plan.errors)
 						if (!state.warnings.has(error)) {
 							state.warnings.add(error);
