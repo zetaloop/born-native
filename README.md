@@ -44,6 +44,8 @@ Select `codex/web.run` for Codex standalone web search. It is exposed as `web_ru
 
 An explicit `pi` selection uses the Pi SDK and its file and shell settings in every host. `builtin` uses the tools already present in the current host.
 
+`codemode: "pi"` selects Pi’s JavaScript `codemode` tool. Programs call the tools admitted by the consumer. Pi’s `only` mode exposes ordinary tools inside programs; its default mode also exposes them directly.
+
 In DeepSeek Harness, selections apply to the agent’s direct tools or its PTC bindings, according to the active preset. Source processes inherit the same filtered environment as DSH stdio tools. A selected `dsh` source also receives the agent’s sandbox mode.
 
 In OpenCode, selections apply to direct model calls. OpenCode's own `execute` programs keep their native tool catalog. Imported tools run in the session's location directory and use permission actions named `born_native_<source>_<tool>`.

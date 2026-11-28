@@ -1,0 +1,98 @@
+import { record } from "./settings.ts";
+import type { Program } from "./source.ts";
+import type { Stdio } from "./stdio.ts";
+
+export function branchStore(
+	branch: () => readonly {
+		type: string;
+		customType?: string;
+		data?: unknown;
+	}[],
+	append: (type: string, data: unknown) => void,
+) {
+	const type = "codemode-store";
+	return {
+		read() {
+			const entries = new Map<string, unknown>();
+			for (const e of branch()) {
+				if (
+					e.type !== "custom" ||
+					e.customType !== type ||
+					!record(e.data) ||
+					!record(e.data.set) ||
+					!Array.isArray(e.data.delete)
+				)
+					continue;
+				for (const k of e.data.delete) entries.delete(k);
+				for (const [k, v] of Object.entries(e.data.set)) entries.set(k, v);
+			}
+			return Object.fromEntries(entries);
+		},
+		write: (changes: unknown) => append(type, changes),
+	};
+}
+
+export function programTools(tools: Program["tools"]) {
+	return tools.map(({ name, description, parameters, outputSchema }) => ({
+		name,
+		description,
+		parameters,
+		...(outputSchema && { outputSchema }),
+	}));
+}
+
+export function programCatalog(tools: Program["tools"]) {
+	return tools
+		.map(
+			(t) =>
+				`${t.name}: ${t.description}\n${JSON.stringify(t.parameters)}${t.outputSchema ? ` → ${JSON.stringify(t.outputSchema)}` : ""}`,
+		)
+		.join("\n");
+}
+
+export class ProgramCalls {
+	readonly scopes = new Map<
+		string,
+		{ program: Program; signal: AbortSignal | undefined }
+	>();
+	private running = new Map<string, AbortController>();
+	receive(message: Record<string, unknown>, rpc: Stdio) {
+		if (!record(message.params)) return;
+		const { token, name, args } = message.params;
+		if (message.method === "nested/cancel") {
+			this.running.get(String(message.id))?.abort();
+			return;
+		}
+		if (message.method !== "nested/call" || typeof message.id !== "string")
+			return;
+		const id = message.id,
+			scope = this.scopes.get(String(token)),
+			ctl = new AbortController();
+		this.running.set(id, ctl);
+		const run = async () => {
+			if (
+				!scope ||
+				typeof name !== "string" ||
+				!scope.program.tools.some((t) => t.name === name)
+			)
+				throw new Error(`No program binding for ${name}`);
+			return scope.program.call(
+				name,
+				args,
+				scope.signal ? AbortSignal.any([scope.signal, ctl.signal]) : ctl.signal,
+			);
+		};
+		void run()
+			.then(
+				(result) => ({ result }),
+				(e) => ({ error: e instanceof Error ? e.message : String(e) }),
+			)
+			.then((reply) => rpc.send({ method: "nested/result", id, params: reply }))
+			.finally(() => this.running.delete(id))
+			.catch(() => {});
+	}
+	close() {
+		for (const ctl of this.running.values()) ctl.abort();
+		this.scopes.clear();
+	}
+}

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { ProgramCalls, programTools } from "./program.ts";
 import { record, type Settings } from "./settings.ts";
 import type { Result, Source, Update } from "./source.ts";
 import { Stdio } from "./stdio.ts";
@@ -10,6 +11,7 @@ export function pi(
 ): Source {
 	const workers = new Map<string, Stdio>();
 	const updates = new Map<string, Update>();
+	const programs = new ProgramCalls();
 	return {
 		async tools(cwd, choices, model) {
 			let worker = workers.get(cwd);
@@ -19,6 +21,7 @@ export function pi(
 					[fileURLToPath(new URL("../src/pi-worker.mjs", import.meta.url))],
 					{ cwd, env: environment() },
 					(m) => {
+						if (worker) programs.receive(m, worker);
 						if (m.method === "update" && record(m.params))
 							updates.get(String(m.params.token))?.(m.params.result as Result);
 					},
@@ -44,6 +47,12 @@ export function pi(
 					...t,
 					async call(args, signal, context) {
 						const token = randomUUID();
+						if (t.category === "codemode" && !context?.program)
+							throw new Error(
+								"Pi Code Mode needs this host's program bindings",
+							);
+						if (context?.program)
+							programs.scopes.set(token, { program: context.program, signal });
 						if (context?.update) updates.set(token, context.update);
 						try {
 							const result = await rpc.request(
@@ -55,20 +64,28 @@ export function pi(
 									token,
 									observe: !!context?.update,
 									structured: context?.structured,
+									...(context?.program && {
+										tools: programTools(context.program.tools),
+										store: context.program.store?.read(),
+									}),
 									...(t.name === "read" && model && { model: await model() }),
 								},
 								signal,
 							);
 							if (!record(result) || !Array.isArray(result.content))
 								throw new Error(`Pi returned no result for ${t.name}`);
-							return result as unknown as Result;
+							const { writes, ...value } = result;
+							if (writes) context?.program?.store?.write(writes);
+							return value as unknown as Result;
 						} finally {
 							updates.delete(token);
+							programs.scopes.delete(token);
 						}
 					},
 				}));
 		},
 		async close() {
+			programs.close();
 			await Promise.all([...workers.values()].map((w) => w.close()));
 			workers.clear();
 		},

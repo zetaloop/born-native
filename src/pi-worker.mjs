@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import {
 	createBashToolDefinition,
+	createCodemodeExtension,
 	createEditToolDefinition,
 	createFindToolDefinition,
 	createGrepToolDefinition,
@@ -10,9 +11,12 @@ import {
 	createReadToolDefinition,
 	createWriteToolDefinition,
 	getAgentDir,
+	ModelRegistry,
+	ModelRuntime,
 	ProjectTrustStore,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { programClient } from "./program-worker.mjs";
 
 const cwd = process.cwd(),
 	dir = getAgentDir();
@@ -64,7 +68,28 @@ const tools = new Map(
 const shells = new Map(),
 	running = new Map();
 const send = (m) => process.stdout.write(`${JSON.stringify(m)}\n`);
+const programs = programClient(send),
+	store = new Map();
+let models;
+function codeMode(catalog = [], appendEntry) {
+	let code;
+	createCodemodeExtension()({
+		registerTool: (t) => {
+			code = t;
+		},
+		getAllTools: () => catalog,
+		getSettings: () => ({}),
+		appendEntry,
+	});
+	return code;
+}
+const code = codeMode();
+tools.set(code.name, { ...code, category: "codemode" });
 async function request({ id, method, params }) {
+	if (method === "nested/result") {
+		programs.result({ id, params });
+		return;
+	}
 	if (method === "cancel") {
 		running.get(params.id)?.abort();
 		return;
@@ -76,12 +101,23 @@ async function request({ id, method, params }) {
 			send({
 				id,
 				result: [...tools.values()].map(
-					({ name, category, description, parameters, outputSchema }) => ({
+					({
 						name,
 						category,
 						description,
 						parameters,
 						outputSchema,
+						constrainedSampling,
+					}) => ({
+						name,
+						category,
+						description,
+						parameters,
+						outputSchema,
+						grammar:
+							constrainedSampling?.type === "grammar"
+								? constrainedSampling.variants.openai_lark
+								: undefined,
 					}),
 				),
 			});
@@ -110,6 +146,48 @@ async function request({ id, method, params }) {
 		const args = tool.prepareArguments
 			? tool.prepareArguments(params.args)
 			: params.args;
+		const ctx = { cwd, model: params.model };
+		let writes;
+		if (tool.category === "codemode") {
+			tool = codeMode(params.tools, (_type, changes) => {
+				if (params.store) writes = changes;
+				else {
+					for (const key of changes.delete) store.delete(key);
+					for (const [key, v] of Object.entries(changes.set)) store.set(key, v);
+				}
+			});
+			models ??= ModelRuntime.create().then(
+				(runtime) => new ModelRegistry(runtime),
+			);
+			ctx.modelRegistry = await models;
+			ctx.sessionManager = {
+				getBranch: () => [
+					{
+						type: "custom",
+						customType: "codemode-store",
+						data: {
+							set: params.store ?? Object.fromEntries(store),
+							delete: [],
+						},
+					},
+				],
+			};
+			ctx.tools = params.tools;
+			let sequence = 0;
+			ctx.executeTool = async (name, args, { signal }) => {
+				const id = `${params.token}/${++sequence}`;
+				try {
+					const result = await programs.call(params.token, name, args, signal);
+					return { toolCall: { id, name }, isError: !!result.isError, result };
+				} catch (e) {
+					return {
+						toolCall: { id, name },
+						isError: true,
+						result: { content: [{ type: "text", text: e.message }] },
+					};
+				}
+			};
+		}
 		const result = await tool.execute(
 			params.token,
 			args,
@@ -121,18 +199,20 @@ async function request({ id, method, params }) {
 							params: { token: params.token, result: r },
 						})
 				: undefined,
-			{ cwd, model: params.model },
+			ctx,
 		);
 		send({
 			id,
-			result:
-				params.structured === false
+			result: {
+				...(params.structured === false
 					? {
 							content: result.content,
 							details: result.details,
 							isError: result.isError,
 						}
-					: result,
+					: result),
+				...(writes && { writes }),
+			},
 		});
 	} catch (error) {
 		send({
@@ -148,3 +228,4 @@ async function request({ id, method, params }) {
 for await (const line of createInterface({ input: process.stdin }))
 	void request(JSON.parse(line));
 for (const ctl of running.values()) ctl.abort();
+programs.close();

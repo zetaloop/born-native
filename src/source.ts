@@ -47,8 +47,19 @@ export interface NativeTool {
 			userText?: () => string | undefined;
 			searchHistory?: () => ConversationText[];
 			update?: Update;
+			program?: Program;
 		},
 	): Promise<Result>;
+}
+
+/** Bindings belong to the consumer's current invocation, including its permission checks. */
+export interface Program {
+	store?: { read(): Record<string, unknown>; write(changes: unknown): void };
+	tools: readonly Pick<
+		NativeTool,
+		"name" | "description" | "parameters" | "outputSchema"
+	>[];
+	call(name: string, args: unknown, signal: AbortSignal): Promise<Result>;
 }
 export interface Source {
 	tools(

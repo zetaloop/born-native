@@ -6,6 +6,7 @@ import {
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { discover, searchHistory } from "./catalog.ts";
+import { branchStore, programCatalog } from "./program.ts";
 import { toolRenderers } from "./render.ts";
 import {
 	type Category,
@@ -30,6 +31,7 @@ function definition(
 	tool: NativeTool,
 	cwd: string,
 	source: string,
+	pi: ExtensionAPI,
 ): ToolDefinition {
 	return {
 		...toolRenderers(tool.name, cwd, source),
@@ -47,11 +49,53 @@ function definition(
 			outputSchema: tool.outputSchema as ToolDefinition["parameters"],
 		}),
 		defaultActive: false,
+		...(tool.category === "codemode" && {
+			exposure: "model-only" as const,
+			prepareLoadout(loadout) {
+				const only = pi.getSettings().codemode?.mode === "only";
+				const nested = only
+					? loadout.callable
+					: loadout.callable.filter(
+							(t) =>
+								loadout.getExposure(t.name) !== "direct" &&
+								loadout.getExposure(t.name) !== "deferred",
+						);
+				return {
+					descriptions: {
+						[tool.name]: [tool.description, programCatalog(nested)]
+							.filter(Boolean)
+							.join("\n\n"),
+					},
+					...(only && {
+						hiddenDeclarations: loadout.callable
+							.filter((t) => loadout.getExposure(t.name) === "direct")
+							.map((t) => t.name),
+					}),
+				};
+			},
+		}),
 		async execute(_id, args, signal, update, ctx) {
 			if (!record(args))
 				throw new Error(`Expected an argument object for ${tool.name}`);
 			const result = await tool.call(args, signal, {
 				display: "summary",
+				...(tool.category === "codemode" && {
+					program: {
+						tools: ctx.tools,
+						store: branchStore(
+							() => ctx.sessionManager.getBranch(),
+							(type, data) => pi.appendEntry(type, data),
+						),
+						async call(name, args, signal) {
+							const { result, isError } = await ctx.executeTool(name, args, {
+								signal,
+							});
+							return { ...result, isError } as Awaited<
+								ReturnType<NativeTool["call"]>
+							>;
+						},
+					},
+				}),
 				...(ctx.hasUI && {
 					confirm: (title: string, message: string) =>
 						ctx.ui.confirm(title, message, signal ? { signal } : undefined),
@@ -339,7 +383,7 @@ export function registerSources(
 			const pending = new Set<ToolDefinition>();
 			try {
 				for (const { source, tool } of group) {
-					const native = definition(tool, ctx.cwd, source);
+					const native = definition(tool, ctx.cwd, source, pi);
 					pending.add(native);
 					pi.registerTool(native);
 					if (session.getToolDefinition(tool.name) !== native)

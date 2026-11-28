@@ -1,6 +1,8 @@
+import { callSessionTool } from "@oh-my-pi/pi-coding-agent/eval/js/tool-bridge";
 import { normalizeToolName } from "@oh-my-pi/pi-coding-agent/tools/builtin-names";
 import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
 import { toolRenderers } from "./omp-render.mjs";
+import { branchStore } from "./program.ts";
 import { readSettings } from "./settings.ts";
 
 const builtins = {
@@ -34,7 +36,7 @@ function hostSession(omp) {
 	return session;
 }
 
-function definition(name, tool, cwd) {
+function definition(name, tool, cwd, bindings) {
 	return {
 		name,
 		label: tool.name,
@@ -46,7 +48,7 @@ function definition(name, tool, cwd) {
 		...(tool.grammar && {
 			customFormat: { syntax: "lark", definition: tool.grammar },
 		}),
-		async execute(_id, args, signal, update, ctx) {
+		async execute(id, args, signal, update, ctx) {
 			const history = () =>
 				searchHistory(
 					ctx.sessionManager
@@ -57,6 +59,7 @@ function definition(name, tool, cwd) {
 			return tool.call(args, signal, {
 				display: "rows",
 				structured: false,
+				...(tool.category === "codemode" && { program: bindings(id, ctx) }),
 				update,
 				searchHistory: history,
 				userText: () => history().at(-1)?.text,
@@ -72,10 +75,54 @@ function definition(name, tool, cwd) {
 export default async function bornNative(omp) {
 	const settings = await readSettings("omp");
 	if (!Object.keys(settings.providers ?? {}).length) return;
-	let session, registry, sources, unsubscribe, requested;
+	let session, registry, toolSession, sources, unsubscribe, requested;
 	const changed = new Map(),
 		owned = new Map();
 	let queue = Promise.resolve();
+	function bindings(parentToolCallId, ctx) {
+		const tools = session.getEvalBridgeToolNames().flatMap((name) => {
+			const t = session.getToolForEvalBridge(name);
+			return !t ||
+				name !== t.name ||
+				owned.get(name)?.program ||
+				name === "eval"
+				? []
+				: [
+						{
+							name,
+							description: t.description,
+							parameters: t.parameters,
+							outputSchema: t.outputSchema,
+						},
+					];
+		});
+		return {
+			tools,
+			store: branchStore(
+				() => ctx.sessionManager.getBranch(),
+				(type, data) => omp.appendEntry(type, data),
+			),
+			async call(name, args, signal) {
+				const value = await callSessionTool(name, args, {
+					session: toolSession,
+					parentToolCallId,
+					signal,
+				});
+				const text =
+					typeof value === "string"
+						? value
+						: (value?.text ?? JSON.stringify(value));
+				return {
+					content: [
+						{ type: "text", text },
+						...(value?.images ?? []).map((i) => ({ ...i, type: "image" })),
+					],
+					structuredContent: value,
+					isError: value?.hasError === true,
+				};
+			},
+		};
+	}
 
 	function restore(enabled, mounted) {
 		for (const [name, prior] of owned) {
@@ -156,7 +203,7 @@ export default async function bornNative(omp) {
 			for (const [name, tool] of plan.tools) {
 				remember(name);
 				const original = registry.get(name);
-				const def = definition(name, tool.native, cwd);
+				const def = definition(name, tool.native, cwd, bindings);
 				omp.registerTool(def);
 				const registration = omp.extension.tools.get(name);
 				const installed = registry.get(name);
@@ -169,7 +216,12 @@ export default async function bornNative(omp) {
 						omp.extension.tools.delete(name);
 					throw new Error(`OMP did not accept ${name}`);
 				}
-				owned.set(name, { original, installed, registration });
+				owned.set(name, {
+					original,
+					installed,
+					registration,
+					program: tool.category === "codemode",
+				});
 			}
 			for (const n of new Set([...enabled, ...plan.active]))
 				if (enabled.has(n) !== plan.active.has(n)) remember(n);
@@ -217,11 +269,12 @@ export default async function bornNative(omp) {
 		await close();
 		session = hostSession(omp);
 		if (session.restrictToolNames) return;
-		registry = session
+		toolSession = session
 			.getAllToolNames()
 			.filter((n) => session.hasBuiltInTool(n))
-			.map((n) => session.getToolByName(n)?.session?.toolRegistry)
-			.find((r) => r instanceof Map);
+			.map((n) => session.getToolByName(n)?.session)
+			.find((s) => s?.toolRegistry instanceof Map);
+		registry = toolSession?.toolRegistry;
 		if (!registry)
 			throw new Error("OMP did not expose this session's tool registry");
 		sources = createSources(settings);
