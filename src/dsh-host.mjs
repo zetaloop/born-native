@@ -85,7 +85,11 @@ function attach(ctx, service, config) {
 								})) === "allowed-once",
 						});
 				const meta = presentation(tool, args, result, cwd);
-				if (result.isError)
+				// DSH programs receive a foreground process value even for a nonzero exit.
+				const isError =
+					!!result.isError &&
+					!(project && result.structuredContent !== undefined);
+				if (isError)
 					failures.set(exec, {
 						...(meta != null && { meta }),
 						...(project &&
@@ -99,7 +103,7 @@ function attach(ctx, service, config) {
 				else views.set(args, meta);
 				return {
 					content: result.content,
-					isError: result.isError ?? false,
+					isError,
 					...(result.structuredContent !== undefined && {
 						structuredContent: result.structuredContent,
 					}),

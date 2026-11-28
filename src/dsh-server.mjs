@@ -263,8 +263,7 @@ export function apply(ctx) {
 								),
 								isError:
 									result.isError ||
-									(!!params.display &&
-										categories.get(params.name) === "shell" &&
+									(categories.get(params.name) === "shell" &&
 										value?.kind === "foreground" &&
 										(value.timedOut === true ||
 											value.aborted === true ||
