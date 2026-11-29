@@ -61,7 +61,9 @@ function definition(name, tool, cwd, bindings) {
 			return tool.call(args, signal, {
 				display: "rows",
 				structured: false,
-				...(tool.category === "codemode" && { program: bindings(id, ctx) }),
+				...(tool.category === "codemode" && {
+					program: bindings(id, ctx, tool.bindings),
+				}),
 				update,
 				searchHistory: history,
 				userText: () => history().at(-1)?.text,
@@ -100,16 +102,27 @@ export default async function bornNative(omp) {
 					];
 		});
 	}
-	function bindings(parentToolCallId, ctx) {
+	function bindings(parentToolCallId, ctx, mode) {
+		const tools = programTools();
+		let scope = toolSession;
+		if (mode === "snapshot") {
+			const original = new Map(
+				tools.map((t) => [t.name, session.getToolForEvalBridge(t.name)]),
+			);
+			scope = Object.assign(Object.create(toolSession), {
+				getToolForEvalBridge: (name) => original.get(name),
+				getToolByName: (name) => original.get(name),
+			});
+		}
 		return {
-			tools: programTools(),
+			tools,
 			store: branchStore(
 				() => ctx.sessionManager.getBranch(),
 				(type, data) => omp.appendEntry(type, data),
 			),
 			async call(name, args, signal) {
 				const value = await callSessionTool(name, args, {
-					session: toolSession,
+					session: scope,
 					parentToolCallId,
 					signal,
 				});

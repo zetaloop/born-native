@@ -45,6 +45,7 @@ export interface ProgramTool extends ToolSpec {
 }
 export interface NativeTool extends ToolSpec {
 	category: Category;
+	bindings?: "snapshot" | "live";
 	describe?(
 		tools: readonly ProgramTool[],
 		direct: readonly string[],

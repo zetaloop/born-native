@@ -1,8 +1,10 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
 	AgentSession,
 	createCodingTools,
 	type ExtensionAPI,
 	type ExtensionContext,
+	type ExtensionToolContext,
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { discover, searchHistory } from "./catalog.ts";
@@ -27,12 +29,46 @@ const builtins: Record<Category, readonly string[]> = {
 };
 const managedBuiltins = new Set(Object.values(builtins).flat());
 
+// Pi's nested runner resolves by name even through an older tool context.
+// Scope only that lookup; arguments, permissions and events still go through the runner.
+function programBindings(session: AgentSession) {
+	const host = session as unknown as {
+		_getCallableTools(
+			active?: ReadonlySet<string>,
+		): ExtensionToolContext["tools"];
+	};
+	const scope = new AsyncLocalStorage<ExtensionToolContext["tools"]>();
+	let restore: (() => void) | undefined;
+	return {
+		capture(tools: ExtensionToolContext["tools"]) {
+			if (!restore) {
+				const lookup = host._getCallableTools;
+				const own = Object.getOwnPropertyDescriptor(host, "_getCallableTools");
+				const selected: typeof lookup = (active) =>
+					(active ? undefined : scope.getStore()) ?? lookup.call(host, active);
+				host._getCallableTools = selected;
+				restore = () => {
+					if (host._getCallableTools !== selected) return;
+					if (own) Object.defineProperty(host, "_getCallableTools", own);
+					else Reflect.deleteProperty(host, "_getCallableTools");
+				};
+			}
+			return <T>(run: () => T) => scope.run(tools, run);
+		},
+		close() {
+			restore?.();
+			scope.disable();
+		},
+	};
+}
+
 function definition(
 	tool: NativeTool,
 	cwd: string,
 	source: string,
 	pi: ExtensionAPI,
 	guides: Map<ToolDefinition, () => Promise<Record<string, string>>>,
+	bindings: ReturnType<typeof programBindings>,
 ): ToolDefinition {
 	let callable: ProgramTool[] = [],
 		direct: string[] = [];
@@ -104,6 +140,8 @@ function definition(
 		async execute(_id, args, signal, update, ctx) {
 			if (!record(args))
 				throw new Error(`Expected an argument object for ${tool.name}`);
+			const captured =
+				tool.bindings === "snapshot" ? bindings.capture(ctx.tools) : undefined;
 			const result = await tool.call(args, signal, {
 				display: "summary",
 				...(tool.category === "codemode" && {
@@ -116,9 +154,10 @@ function definition(
 							(type, data) => pi.appendEntry(type, data),
 						),
 						async call(name, args, signal) {
-							const { result, isError } = await ctx.executeTool(name, args, {
-								signal,
-							});
+							const invoke = () => ctx.executeTool(name, args, { signal });
+							const { result, isError } = await (captured
+								? captured(invoke)
+								: invoke());
 							return { ...result, isError } as Awaited<
 								ReturnType<NativeTool["call"]>
 							>;
@@ -231,7 +270,11 @@ export function registerSources(
 	let settings: Settings = {};
 	let sources: Readonly<Record<string, Source>> = {};
 	let host:
-		| { session: AgentSession; configured: (name: string) => boolean }
+		| {
+				session: AgentSession;
+				configured: (name: string) => boolean;
+				bindings: ReturnType<typeof programBindings>;
+		  }
 		| undefined;
 	const owned = new Set<ToolDefinition>();
 	const guides = new Map<
@@ -421,7 +464,14 @@ export function registerSources(
 			const pending = new Set<ToolDefinition>();
 			try {
 				for (const { source, tool } of group) {
-					const native = definition(tool, ctx.cwd, source, pi, guides);
+					const native = definition(
+						tool,
+						ctx.cwd,
+						source,
+						pi,
+						guides,
+						host.bindings,
+					);
 					pending.add(native);
 					pi.registerTool(native);
 					if (session.getToolDefinition(tool.name) !== native)
@@ -455,6 +505,7 @@ export function registerSources(
 		const session = agentSession(pi);
 		host = {
 			session,
+			bindings: programBindings(session),
 			configured: builtinSelection(session, ctx.cwd, event.reason === "reload"),
 		};
 		await select(ctx, ctx.model);
@@ -497,6 +548,7 @@ export function registerSources(
 	pi.on("session_tree", (_event, ctx) => select(ctx, ctx.model));
 	pi.on("session_shutdown", async () => {
 		revision++;
+		host?.bindings.close();
 		host = undefined;
 		guides.clear();
 		clearLoading?.();

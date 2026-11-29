@@ -84,6 +84,7 @@ function start(
 					outputSchema: tool.outputSchema,
 					category: tool.category,
 					...(program && {
+						bindings: "snapshot",
 						async describe(tools) {
 							return (await rpc.request("tools/describe", {
 								tools: programTools(tools),
