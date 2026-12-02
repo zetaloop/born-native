@@ -16,6 +16,8 @@ import type {
 	Source,
 } from "./source.ts";
 
+export type SelectedTool = NativeTool & { source: string; nativeName: string };
+
 export function createSources(
 	settings: Settings,
 	permissionMode?: string,
@@ -35,11 +37,13 @@ export async function discover(
 	cwd: string,
 	choices: Choice[],
 	model?: ModelLookup,
+	normalize = (name: string) => name,
 ) {
 	if (!adapter) throw new Error(`Unknown tool source: ${source}`);
 	const available = await adapter.tools(cwd, choices, model);
 	const selected = new Set<NativeTool>();
-	for (const { category, name } of choices) {
+	const aliases = new Map<string, string>();
+	for (const { category, name, alias } of choices) {
 		const found = available.filter(
 			(tool) => tool.category === category && (!name || tool.name === name),
 		);
@@ -48,14 +52,58 @@ export async function discover(
 				`${source} offers no ${name ?? category} tool in this session`,
 			);
 		for (const tool of found) selected.add(tool);
+		if (name && alias) {
+			const previous = aliases.get(name);
+			if (previous && previous !== alias)
+				throw new Error(
+					`Conflicting aliases for ${source}/${name}: ${previous}, ${alias}`,
+				);
+			aliases.set(name, alias);
+		}
 	}
+	const references = (text: string) =>
+		aliases.size
+			? text.replace(/`([^`\n]+)`/g, (original, ref: string) => {
+					const alias = aliases.get(ref);
+					return alias ? `\`${normalize(alias)}\`` : original;
+				})
+			: text;
 	return {
 		source,
-		selected: Array.from(selected, (tool) => ({
-			...tool,
-			source,
-			name: tool.name.replaceAll(".", "_"),
-		})),
+		selected: Array.from(selected, (tool): SelectedTool => {
+			const nativeName = tool.name.replaceAll(".", "_"),
+				name = normalize(aliases.get(tool.name) ?? nativeName);
+			const description = references(tool.description);
+			const describe = tool.describe;
+			return {
+				...tool,
+				source,
+				name,
+				nativeName,
+				description,
+				...(tool.promptGuidelines && {
+					promptGuidelines: tool.promptGuidelines.map(references),
+				}),
+				...(describe &&
+					(aliases.size || name !== tool.name) && {
+						async describe(tools, direct) {
+							const guides = await describe(tools, direct);
+							return Object.fromEntries(
+								Object.entries(guides).map(([key, value]) =>
+									key === tool.name
+										? [
+												name,
+												value.startsWith(tool.description)
+													? description + value.slice(tool.description.length)
+													: references(value),
+											]
+										: [key, value],
+								),
+							);
+						},
+					}),
+			};
+		}),
 	};
 }
 
@@ -65,11 +113,12 @@ export async function catalogs(
 	sources: Record<string, Source>,
 	cwd: string,
 	model?: ModelLookup,
+	normalize?: (name: string) => string,
 ) {
 	const plan = selections(settings, provider);
 	return Promise.all(
 		Array.from(plan, async ([category, choices]) => {
-			const tools: (NativeTool & { source: string })[] = [];
+			const tools: SelectedTool[] = [];
 			const builtin = choices.filter((choice) => choice.source === "builtin");
 			try {
 				for (const [source, group] of Map.groupBy(choices, (c) => c.source)) {
@@ -82,6 +131,7 @@ export async function catalogs(
 								cwd,
 								group,
 								model,
+								normalize,
 							)
 						).selected,
 					);
@@ -106,7 +156,7 @@ export function loadout(
 		if (!group.error)
 			for (const { name } of group.tools)
 				counts.set(name, (counts.get(name) ?? 0) + 1);
-	const tools = new Map<string, NativeTool & { source: string }>(),
+	const tools = new Map<string, SelectedTool>(),
 		active = new Set(enabled),
 		errors: string[] = [];
 	for (const group of groups) {

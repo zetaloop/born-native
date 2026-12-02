@@ -45,7 +45,7 @@ function definition(name, tool, cwd, bindings) {
 		description: tool.description,
 		parameters: tool.parameters,
 		defaultInactive: true,
-		...toolRenderers(tool, cwd),
+		...toolRenderers({ ...tool, name: tool.nativeName }, cwd),
 		loadMode: "essential",
 		...(tool.grammar && {
 			customFormat: { syntax: "lark", definition: tool.grammar },
@@ -192,13 +192,8 @@ export default async function bornNative(omp) {
 			sources,
 			cwd,
 			() => next,
+			normalizeToolName,
 		);
-		for (const group of groups)
-			group.tools = group.tools.map((tool) => ({
-				...tool,
-				name: normalizeToolName(tool.name),
-				native: tool,
-			}));
 		const plan = loadout(groups, registered, enabled);
 		if (
 			!owned.size &&
@@ -222,7 +217,7 @@ export default async function bornNative(omp) {
 			for (const [name, tool] of plan.tools) {
 				remember(name);
 				const original = registry.get(name);
-				const def = definition(name, tool.native, cwd, bindings);
+				const def = definition(name, tool, cwd, bindings);
 				omp.registerTool(def);
 				const registration = omp.extension.tools.get(name);
 				const installed = registry.get(name);

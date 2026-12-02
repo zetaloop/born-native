@@ -18,6 +18,7 @@ export interface Choice {
 	category: Category;
 	source: string;
 	name?: string;
+	alias?: string;
 }
 export interface Settings {
 	shell?: Shell;
@@ -73,10 +74,16 @@ export function selections(
 			(Array.isArray(value) ? value : [value]).map((item: unknown) => {
 				if (typeof item !== "string")
 					throw new Error(`Expected a source or source/tool for ${key}`);
-				const [source, name, ...rest] = item.split("/");
-				if (!source || name === "" || rest.length)
+				const [, source, name, alias] =
+					/^([^/:]+)(?:\/([^/:]+)(?::([^/:]+))?)?$/u.exec(item) ?? [];
+				if (!source || (source === "builtin" && alias))
 					throw new Error(`Invalid ${key} selection: ${item}`);
-				return name ? { category, source, name } : { category, source };
+				return {
+					category,
+					source,
+					...(name && { name }),
+					...(alias && { alias }),
+				};
 			}),
 		);
 	}

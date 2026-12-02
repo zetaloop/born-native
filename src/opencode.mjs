@@ -103,7 +103,7 @@ export default {
 				for (const [key, { provider, tool }] of slots) {
 					if (editor.get(key))
 						throw new Error(`OpenCode tool ${key} is already registered`);
-					const action = `born_native_${tool.source}_${tool.name}`;
+					const action = `born_native_${tool.source}_${tool.nativeName}`;
 					editor.add({
 						name: key,
 						description: tool.description,

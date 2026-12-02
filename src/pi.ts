@@ -7,7 +7,7 @@ import {
 	type ExtensionToolContext,
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { discover, searchHistory } from "./catalog.ts";
+import { discover, type SelectedTool, searchHistory } from "./catalog.ts";
 import { branchStore, programCatalog } from "./program.ts";
 import { toolRenderers } from "./render.ts";
 import {
@@ -63,7 +63,7 @@ function programBindings(session: AgentSession) {
 }
 
 function definition(
-	tool: NativeTool,
+	tool: SelectedTool,
 	cwd: string,
 	source: string,
 	pi: ExtensionAPI,
@@ -74,7 +74,7 @@ function definition(
 		direct: string[] = [];
 	let guide: Promise<Record<string, string>> | undefined;
 	const def: ToolDefinition = {
-		...toolRenderers(tool.name, cwd, source),
+		...toolRenderers(tool.nativeName, cwd, source),
 		name: tool.name,
 		label: tool.name,
 		description: tool.description,
@@ -366,7 +366,7 @@ export function registerSources(
 			if (configured(name)) baseline.add(name);
 			else baseline.delete(name);
 		}
-		const selected = new Map<string, { source: string; tool: NativeTool }>();
+		const selected = new Map<string, { source: string; tool: SelectedTool }>();
 		const errors: string[] = [];
 		function reject(category: Category, message: string) {
 			plan.delete(category);
@@ -429,7 +429,8 @@ export function registerSources(
 		}
 		if (
 			hostActive("codemode") ||
-			(selected.has("codemode") && plan.has("codemode"))
+			(plan.has("codemode") &&
+				[...selected.values()].some((t) => t.tool.category === "codemode"))
 		) {
 			const scriptName = (name: string) =>
 				name.replace(/^[^A-Za-z_$]|[^A-Za-z0-9_$]/gu, "_");

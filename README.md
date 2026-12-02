@@ -27,6 +27,8 @@ Create `~/.config/born-native/config.json`, or `$XDG_CONFIG_HOME/born-native/con
 
 Each host uses its own model provider IDs. Select a source for a whole category, `source/tool` for a single tool, or an array to combine them. Omitted categories and `builtin` use the host’s existing tools and settings. An empty array disables the category, including its built-in tools.
 
+Use `source/tool:alias` to register an imported tool under a different name, for example `claude/Read:read_file`. An alias also applies when the same selection includes the whole source. Name conflicts leave that category’s original tools in place.
+
 ## Sources
 
 | Source   | `edit`                                  | `shell`                                              | `grep`               | `search`                  |
