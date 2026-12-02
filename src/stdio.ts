@@ -1,5 +1,11 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
+import type { Readable, Writable } from "node:stream";
 import spawn from "cross-spawn";
 import { record } from "./settings.ts";
 
@@ -11,6 +17,8 @@ export class Stdio {
 	private id = 0;
 	private pending = new Map<number, PromiseWithResolvers<unknown>>();
 	private failure?: Error;
+	private output: Writable;
+	private connected?: Promise<void>;
 
 	constructor(
 		command: string,
@@ -18,12 +26,14 @@ export class Stdio {
 		options: { cwd: string; env?: NodeJS.ProcessEnv },
 		receive?: (message: Message) => void,
 		onClose?: (error: Error) => void,
+		peer?: Promise<Socket>,
 	) {
 		this.child = spawn(command, args, {
 			...options,
 			stdio: "pipe",
 			windowsHide: true,
 		}) as ChildProcessWithoutNullStreams;
+		this.output = this.child.stdin;
 		let stderr = "";
 		this.child.stderr.setEncoding("utf8").on("data", (text: string) => {
 			stderr = (stderr + text).slice(-8192);
@@ -47,35 +57,55 @@ export class Stdio {
 				resolve();
 			}),
 		);
-		createInterface({ input: this.child.stdout }).on("line", (line) => {
-			try {
-				const message: unknown = JSON.parse(line);
-				if (!record(message)) throw new Error(`Invalid ${command} message`);
-				const request =
-					typeof message.id === "number" && !message.method
-						? this.pending.get(message.id)
-						: undefined;
-				if (request) {
-					this.pending.delete(Number(message.id));
-					if (record(message.error))
-						request.reject(new Error(String(message.error.message)));
-					else request.resolve(message.result);
-				} else receive?.(message);
-			} catch (error) {
-				fail(error instanceof Error ? error : new Error(String(error)));
-				this.child.stdin.end();
-			}
-		});
+		const listen = (input: Readable) =>
+			createInterface({ input }).on("line", (line) => {
+				try {
+					const message: unknown = JSON.parse(line);
+					if (!record(message)) throw new Error(`Invalid ${command} message`);
+					const request =
+						typeof message.id === "number" && !message.method
+							? this.pending.get(message.id)
+							: undefined;
+					if (request) {
+						this.pending.delete(Number(message.id));
+						if (record(message.error))
+							request.reject(new Error(String(message.error.message)));
+						else request.resolve(message.result);
+					} else receive?.(message);
+				} catch (error) {
+					fail(error instanceof Error ? error : new Error(String(error)));
+					this.output.end();
+				}
+			});
+		if (peer) {
+			this.child.stdout.resume();
+			this.connected = Promise.race([
+				peer,
+				this.closed.then(() => {
+					throw this.failure;
+				}),
+			]).then((socket) => {
+				this.output = socket;
+				socket
+					.on("error", fail)
+					.once("close", () =>
+						fail(new Error(`${command} closed its tool connection`)),
+					);
+				listen(socket);
+			});
+			void this.connected.catch(fail);
+		} else listen(this.child.stdout);
 	}
 	send(message: Message) {
 		if (this.failure) throw this.failure;
-		this.child.stdin.write(`${JSON.stringify(message)}\n`);
+		this.output.write(`${JSON.stringify(message)}\n`);
 	}
 	async request(
 		method: string,
 		params: Message,
 		signal?: AbortSignal,
 	): Promise<unknown> {
+		if (this.connected) await this.connected;
 		signal?.throwIfAborted();
 		if (this.failure) return Promise.reject(this.failure);
 		const id = ++this.id,
@@ -95,7 +125,45 @@ export class Stdio {
 		}
 	}
 	async close() {
+		if (this.connected) {
+			await this.connected.catch(() => {});
+			if (this.output !== this.child.stdin) this.output.end();
+		}
 		this.child.stdin.end();
 		await this.closed;
 	}
+}
+
+/** A paired plugin speaks over a private pipe; the CLI keeps its own stdin and stdout. */
+export async function paired(
+	command: string,
+	args: string[],
+	cwd: string,
+	env: NodeJS.ProcessEnv,
+	receive?: (message: Message) => void,
+) {
+	const name = `born-native-${randomUUID()}`;
+	const path =
+		process.platform === "win32"
+			? `\\\\.\\pipe\\${name}`
+			: join(tmpdir(), name);
+	const peer = Promise.withResolvers<Socket>();
+	const server = createServer((socket) => {
+		server.close();
+		peer.resolve(socket);
+	});
+	server.listen(path);
+	await once(server, "listening");
+	const rpc = new Stdio(
+		command,
+		args,
+		{ cwd, env: { ...env, BORN_NATIVE_PIPE: path } },
+		receive,
+		undefined,
+		peer.promise,
+	);
+	void rpc.closed.then(() => {
+		if (server.listening) server.close();
+	});
+	return rpc;
 }

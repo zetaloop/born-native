@@ -466,7 +466,10 @@ function renderers(name: string, cwd: string): ToolRenderers {
 			return {
 				renderCall(raw, theme, ctx) {
 					const args = argumentsOf(raw);
-					const path = pathLabel(args.file_path ?? args.notebook_path, ctx.cwd);
+					const path = pathLabel(
+						args.file_path ?? args.notebook_path ?? args.path,
+						ctx.cwd,
+					);
 					const label = [path, args.cell_id, args.edit_mode]
 						.filter(Boolean)
 						.join(" ");

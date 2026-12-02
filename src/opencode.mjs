@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { Tool } from "@opencode/plugin/effect";
 import { Effect, Stream } from "effect";
 import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
@@ -34,6 +35,8 @@ const failed = (error) =>
 		message: error instanceof Error ? error.message : String(error),
 		error,
 	});
+const sameForm = (a, b) =>
+	a.grammar === b.grammar && isDeepStrictEqual(a.parameters, b.parameters);
 
 export default {
 	id,
@@ -55,8 +58,14 @@ export default {
 					plans.set(provider, groups);
 					for (const group of groups)
 						for (const tool of group.tools) {
-							const key = `born_native_${slots.size}_${tool.name}`;
-							slots.set(key, { provider, tool });
+							const forms = [tool];
+							for (const f of tool.forms ?? [])
+								if (!forms.some((t) => sameForm(t, f)))
+									forms.push({ ...tool, ...f, grammar: f.grammar });
+							for (const t of forms) {
+								const key = `born_native_${slots.size}_${t.name}`;
+								slots.set(key, { provider, tool: t });
+							}
 						}
 				}
 			} finally {
@@ -277,7 +286,13 @@ export default {
 								const info = data.find(
 									(m) => m.providerID === provider && m.id === event.model.id,
 								);
-								return info && { id: info.id, input: info.capabilities.input };
+								return (
+									info && {
+										id: info.id,
+										provider,
+										input: info.capabilities.input,
+									}
+								);
 							}),
 						);
 						entry = { model: event.model.id, groups };
@@ -302,14 +317,19 @@ export default {
 					for (const name of enabled)
 						if (!registered.has(name)) registered.set(name, undefined);
 					if (enabled.has("execute")) registered.set("execute", "codemode");
-					const visible = new Map(
-						[...slots]
-							.filter(([key, s]) => s.provider === provider && offered.has(key))
-							.map(([key, s]) => [
-								`${s.tool.source}/${s.tool.name}`,
-								offered.get(key),
-							]),
-					);
+					const keys = new Map();
+					for (const { tools } of groups)
+						for (const t of tools) {
+							const slot = [...slots].find(
+								([key, s]) =>
+									s.provider === provider &&
+									offered.has(key) &&
+									s.tool.name === t.name &&
+									s.tool.source === t.source &&
+									sameForm(s.tool, t),
+							);
+							if (slot) keys.set(t, slot[0]);
+						}
 					const scope = programScopes?.get(event.messages);
 					const admitted = groups.map((g) => ({
 						...g,
@@ -320,7 +340,7 @@ export default {
 							(!enabled.has("execute") || !scope?.snapshot?.codeModeCatalog)
 								? "OpenCode did not admit Code Mode"
 								: undefined) ??
-							(g.tools.some((t) => !visible.has(`${t.source}/${t.name}`))
+							(g.tools.some((t) => !keys.has(t))
 								? `OpenCode did not admit all ${g.category} tools`
 								: undefined),
 					}));
@@ -328,23 +348,8 @@ export default {
 					const controls = [...plan.tools.values()].filter(
 						(t) => t.category === "codemode",
 					);
-					const keys = new Map(
-						[...slots]
-							.filter(([k, s]) => s.provider === provider && offered.has(k))
-							.map(([k, s]) => [`${s.tool.source}/${s.tool.name}`, k]),
-					);
 					const program = controls.length
-						? yield* programFor(
-								scope.snapshot,
-								admitted,
-								registered,
-								new Map(
-									[...plan.tools.values()].map((t) => [
-										t,
-										keys.get(`${t.source}/${t.name}`),
-									]),
-								),
-							)
+						? yield* programFor(scope.snapshot, admitted, registered, keys)
 						: undefined;
 					if (scope) scope.program = program;
 					if (
@@ -387,7 +392,12 @@ export default {
 							![...enabled].some((n) => registered.get(n) === t.category)
 						)
 							continue;
-						event.tools[name] = visible.get(`${t.source}/${t.name}`);
+						const key = keys.get(t);
+						event.tools[name] = offered.get(key);
+						if (
+							event.tools[name].description === slots.get(key).tool.description
+						)
+							event.tools[name].description = t.description;
 						if (program && t.category === "codemode" && !t.describe)
 							event.tools[name].description +=
 								`\n\n${programCatalog(program.tools)}`;

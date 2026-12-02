@@ -59,6 +59,7 @@ export interface ProgramTool extends ToolSpec {
 }
 export interface NativeTool extends ToolSpec {
 	category: Category;
+	forms?: Pick<ToolSpec, "parameters" | "grammar">[];
 	bindings?: "snapshot" | "live";
 	describe?(
 		tools: readonly ProgramTool[],
@@ -107,6 +108,7 @@ export interface Source {
 
 export interface ConsumerModel {
 	id: string;
+	provider?: string;
 	input: readonly string[];
 }
 export type ModelLookup = () =>

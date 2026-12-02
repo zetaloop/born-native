@@ -408,7 +408,11 @@ function attach(ctx, service, config) {
 						modelSelection.model,
 						signal,
 					);
-				return { id: m.id, input: m.inputModalities ?? [] };
+				return {
+					id: m.id,
+					provider: modelSelection.provider,
+					input: m.inputModalities ?? [],
+				};
 			},
 		);
 		signal.throwIfAborted();

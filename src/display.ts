@@ -48,6 +48,18 @@ export function compactSummary(
 	args: Record<string, unknown>,
 	formatSize = (n: number) => `${n} B`,
 ) {
+	if (name === "read" && record(data.displayContent))
+		return lineRange(
+			data.displayContent.startLine,
+			Array.isArray(data.displayContent.lineNumbers)
+				? data.displayContent.lineNumbers.length
+				: data.totalLines,
+			data.totalLines,
+		);
+	if (name === "grep" && typeof data.matchCount === "number")
+		return count(data.matchCount, "match", "matches");
+	if (name === "glob" && typeof data.fileCount === "number")
+		return count(data.fileCount, "file");
 	if (data.card === "read")
 		return lineRange(
 			data.offset,
@@ -273,6 +285,17 @@ export function fileChanges(
 		});
 	if (Array.isArray(data.structuredPatch) && data.structuredPatch.length)
 		return [{ path, hunks: data.structuredPatch }];
+	if (
+		typeof data.newText === "string" &&
+		(typeof data.oldText === "string" || data.oldText === null)
+	)
+		return [
+			{
+				path: text(data.path) || path,
+				oldText: data.oldText,
+				newText: data.newText,
+			},
+		];
 	if (data.operation === "create" && typeof args.content === "string")
 		return [
 			{ path: text(data.path) || path, oldText: null, newText: args.content },

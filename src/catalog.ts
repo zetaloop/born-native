@@ -1,6 +1,7 @@
 import { claude } from "./claude.ts";
 import { codex } from "./codex.ts";
 import { dsh } from "./dsh.ts";
+import { omp } from "./omp-source.ts";
 import { pi } from "./pi-source.ts";
 import { programValue } from "./program.ts";
 import {
@@ -29,6 +30,7 @@ export function createSources(
 		claude: claude(settings, environment),
 		dsh: dsh(settings, permissionMode, environment),
 		pi: pi(settings, environment),
+		omp: omp(environment),
 	};
 }
 

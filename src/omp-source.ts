@@ -1,0 +1,134 @@
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { record } from "./settings.ts";
+import type {
+	Confirm,
+	ConsumerModel,
+	NativeTool,
+	Result,
+	Source,
+	Update,
+} from "./source.ts";
+import { paired } from "./stdio.ts";
+
+async function start(cwd: string, env: NodeJS.ProcessEnv) {
+	const updates = new Map<string, Update>(),
+		confirmations = new Map<string, Confirm>();
+	const worker = fileURLToPath(
+		new URL("../src/omp-worker.mjs", import.meta.url),
+	);
+	const rpc = await paired(
+		"omp",
+		["--mode", "rpc", "--no-session", "--trusted-extension", worker],
+		cwd,
+		env,
+		(m) => {
+			const p = m.params;
+			if (!record(p)) return;
+			if (
+				m.method === "output" &&
+				record(p.result) &&
+				Array.isArray(p.result.content)
+			)
+				updates.get(String(p.token))?.(p.result as unknown as Result);
+			if (m.method === "approval") {
+				const confirm = confirmations.get(String(p.token));
+				void Promise.resolve(confirm?.("Oh My Pi approval", String(p.text)))
+					.then(Boolean, () => false)
+					.then((approved) =>
+						rpc.send({ method: "decision", id: m.id, params: { approved } }),
+					)
+					.catch(() => {});
+			}
+		},
+	);
+	return {
+		rpc,
+		async list(model?: ConsumerModel) {
+			const available = await rpc.request("tools/list", { model });
+			if (!Array.isArray(available))
+				throw new Error("Invalid OMP tool catalog");
+			return available.map(
+				(t): NativeTool => ({
+					...t,
+					async call(args, signal, context) {
+						const token = randomUUID();
+						if (context?.update) updates.set(token, context.update);
+						if (context?.confirm) confirmations.set(token, context.confirm);
+						try {
+							const r = await rpc.request(
+								"tools/call",
+								{
+									token,
+									name: t.name,
+									args,
+									model,
+									observe: !!context?.update,
+									confirm: !!context?.confirm,
+								},
+								signal,
+							);
+							if (!record(r) || !Array.isArray(r.content))
+								throw new Error(`OMP returned no result for ${t.name}`);
+							const { sharedDisplayText, ...value } = r;
+							if (
+								sharedDisplayText &&
+								context?.programValue &&
+								record(value.details) &&
+								record(value.details.displayContent)
+							)
+								value.details.displayContent.text = r.content[0].text;
+							return {
+								...value,
+								isError:
+									r.isError === true ||
+									(record(r.details) && r.details.isError === true),
+							} as Result;
+						} finally {
+							updates.delete(token);
+							confirmations.delete(token);
+						}
+					},
+				}),
+			);
+		},
+	};
+}
+
+export function omp(environment = () => process.env): Source {
+	const sessions = new Map<string, ReturnType<typeof start>>();
+	return {
+		async tools(cwd, _choices, lookup) {
+			let worker = sessions.get(cwd);
+			if (!worker) {
+				worker = start(cwd, environment());
+				sessions.set(cwd, worker);
+			}
+			try {
+				const model = await lookup?.();
+				return await (await worker).list(
+					model && {
+						id: model.id,
+						...(model.provider && { provider: model.provider }),
+						input: model.input,
+					},
+				);
+			} catch (e) {
+				if (sessions.get(cwd) === worker) {
+					sessions.delete(cwd);
+					await worker.then(
+						(w) => w.rpc.close(),
+						() => {},
+					);
+				}
+				throw e;
+			}
+		},
+		async close() {
+			await Promise.all(
+				[...sessions.values()].map(async (w) => (await w).rpc.close()),
+			);
+			sessions.clear();
+		},
+	};
+}
