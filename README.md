@@ -8,7 +8,7 @@ From this checkout, run `pnpm install`, then `pi install .` for Pi or `omp plugi
 
 For OpenCode, add the checkout's file URL to `plugins` in `opencode.json`. List Born Native before other external plugins to let it identify built-in tools for replacement. Tools changed by another plugin keep their definitions.
 
-For DeepSeek Harness, run `pnpm build`, then `dsh plugin --profile web add <absolute-checkout-path>` with the profile you use.
+For DeepSeek Harness, run `pnpm build`, then `dsh plugin --profile web add <absolute-checkout-path>` with the profile you use. Building from source requires `protoc` and access to GitHub.
 
 Create `~/.config/born-native/config.json`, or `$XDG_CONFIG_HOME/born-native/config.json` when `XDG_CONFIG_HOME` is set. Use the `pi`, `omp`, `opencode` or `dsh` section for the corresponding host.
 
