@@ -35,6 +35,12 @@ export type Update = (result: {
 	details?: unknown;
 }) => void;
 export type Confirm = (title: string, message: string) => Promise<boolean>;
+export interface Notice {
+	kind: string;
+	content: string | Exclude<Content, { type: "audio" }>[];
+	details?: unknown;
+}
+export type Deliver = (notice: Notice) => void | Promise<void>;
 export interface ConversationText {
 	role: "user" | "assistant";
 	text: string;

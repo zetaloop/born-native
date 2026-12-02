@@ -337,8 +337,9 @@ export default async function bornNative(omp) {
 			restore(enabled, mounted);
 			await session.setActiveToolPresentation([...enabled], [...mounted], true);
 		}
-		await Promise.all(Object.values(sources ?? {}).map((s) => s.close()));
+		const previous = sources;
 		sources = requested = undefined;
+		await Promise.all(Object.values(previous ?? {}).map((s) => s.close()));
 		queue = Promise.resolve();
 	}
 	async function start(_event, context) {
@@ -353,7 +354,16 @@ export default async function bornNative(omp) {
 		registry = toolSession?.toolRegistry;
 		if (!registry)
 			throw new Error("OMP did not expose this session's tool registry");
-		sources = createSources(settings);
+		const owner = createSources(settings, {
+			deliver({ kind, content, details }) {
+				if (sources === owner)
+					omp.sendMessage(
+						{ customType: kind, content, details, display: true },
+						{ deliverAs: "aside", triggerTurn: true },
+					);
+			},
+		});
+		sources = owner;
 		unsubscribe = session.subscribe((event) => {
 			if (event.type === "model_changed")
 				void refresh(context).catch((error) =>

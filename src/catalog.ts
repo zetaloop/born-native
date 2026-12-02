@@ -13,6 +13,7 @@ import {
 } from "./settings.ts";
 import type {
 	ConversationText,
+	Deliver,
 	ModelLookup,
 	NativeTool,
 	Source,
@@ -22,15 +23,22 @@ export type SelectedTool = NativeTool & { source: string; nativeName: string };
 
 export function createSources(
 	settings: Settings,
-	permissionMode?: string,
-	environment?: () => NodeJS.ProcessEnv,
+	{
+		permissionMode,
+		environment,
+		deliver,
+	}: {
+		permissionMode?: string;
+		environment?: () => NodeJS.ProcessEnv;
+		deliver?: Deliver;
+	} = {},
 ) {
 	return {
 		codex: codex(settings, environment),
 		claude: claude(settings, environment),
 		dsh: dsh(settings, permissionMode, environment),
 		pi: pi(settings, environment),
-		omp: omp(environment),
+		omp: omp(settings, environment, deliver),
 	};
 }
 

@@ -100,11 +100,58 @@ function attach(ctx, service, config) {
 				outputSchema: d.output.schema,
 			}));
 	const windows = new WeakMap();
+	const jobPolicies = new WeakMap(),
+		wakeCounts = new WeakMap(),
+		interrupted = new WeakSet();
+	ctx.on("agent/inbox/claimed", ({ agent, message }) => {
+		if (message.source.kind === "user") wakeCounts.delete(agent);
+	});
 	ctx.on("session/event", (s, e) => {
+		if (e.type === "turn/end") {
+			const { reason } = e.data;
+			if (reason.kind === "aborted" && reason.reason.kind === "user")
+				interrupted.add(s);
+			else if (reason.kind === "completed") interrupted.delete(s);
+		}
 		const turns = windows.get(s);
 		if (e.type === "step/start") turns?.set(true);
 		else if (e.type === "turn/end" || e.type === "step/end") turns?.set(false);
 	});
+	async function deliver(agent, notice) {
+		if (!agents.has(agent)) return;
+		const policy = jobPolicies.get(service.get("job_list", agent)) ?? {};
+		const raw =
+			typeof notice.content === "string"
+				? [{ type: "text", text: notice.content }]
+				: notice.content;
+		const message = host("@deepseek-ai/dsh-llm").createUserMessage({
+			content: raw.some((b) => b.type === "image")
+				? await ctx
+						.get("attachments")
+						.admitPromptContent(
+							raw.map((b) =>
+								b.type === "image"
+									? { type: "image", data: b.data, mediaType: b.mimeType }
+									: b,
+							),
+						)
+				: raw,
+			source: { kind: "born-native", form: "notice", summary: notice.kind },
+		});
+		const count = wakeCounts.get(agent) ?? 0;
+		if (
+			agents.has(agent) &&
+			agent.status === "idle" &&
+			!interrupted.has(agent.session) &&
+			policy.completionDelivery !== "quiet" &&
+			(policy.maxConsecutiveWakes === undefined ||
+				count < policy.maxConsecutiveWakes)
+		) {
+			if (policy.maxConsecutiveWakes !== undefined)
+				wakeCounts.set(agent, count + 1);
+			agent.followup(message);
+		} else if (agents.has(agent)) agent.inject(message);
+	}
 	function bindings(exec, mode) {
 		const nested = pipelines.get(service.selectExecutor(exec.agent));
 		if (!nested)
@@ -373,6 +420,11 @@ function attach(ctx, service, config) {
 
 	function track(tool, options) {
 		const dispose = register.call(this, tool, options);
+		if (
+			this.ctx.fiber.entry?.options?.name === "@deepseek-ai/dsh-tool-jobs" &&
+			tool.name === "job_list"
+		)
+			jobPolicies.set(tool, this.ctx.fiber.config ?? {});
 		const category = owners.get(this.ctx.fiber.entry?.options?.name);
 		if (category) categories.set(tool, category);
 		return dispose;
@@ -394,7 +446,14 @@ function attach(ctx, service, config) {
 		}
 		const key = JSON.stringify([cwd, mode]);
 		if (!sessions.has(key))
-			sessions.set(key, createSources(config, mode, scrubbedParentEnv));
+			sessions.set(
+				key,
+				createSources(config, {
+					permissionMode: mode,
+					environment: scrubbedParentEnv,
+					deliver: (notice) => deliver(agent, notice),
+				}),
+			);
 		const groups = await catalogs(
 			config,
 			modelSelection.provider,

@@ -19,6 +19,7 @@ import {
 	selections,
 } from "./settings.ts";
 import {
+	type Deliver,
 	inlineResult,
 	type NativeTool,
 	type ProgramTool,
@@ -305,7 +306,10 @@ function builtinSelection(session: AgentSession, cwd: string, reload: boolean) {
 
 export function registerSources(
 	pi: ExtensionAPI,
-	createSources: (settings: Settings) => Readonly<Record<string, Source>>,
+	createSources: (
+		settings: Settings,
+		deliver: Deliver,
+	) => Readonly<Record<string, Source>>,
 	load: (host: string) => Promise<Settings> = readSettings,
 ) {
 	let settings: Settings = {};
@@ -313,6 +317,7 @@ export function registerSources(
 	let host:
 		| {
 				session: AgentSession;
+				interrupted: boolean;
 				configured: (name: string) => boolean;
 				bindings: ReturnType<typeof programBindings>;
 		  }
@@ -543,19 +548,30 @@ export function registerSources(
 	}
 	pi.on("session_start", async (event, ctx) => {
 		settings = await load("pi");
-		sources = createSources(settings);
 		const session = agentSession(pi);
 		host = {
 			session,
+			interrupted: false,
 			bindings: programBindings(session),
 			configured: builtinSelection(session, ctx.cwd, event.reason === "reload"),
 		};
+		const owner = host;
+		sources = createSources(settings, ({ kind, content, details }) => {
+			if (host === owner)
+				pi.sendMessage(
+					{ customType: kind, content, details, display: true },
+					{ triggerTurn: !owner.interrupted, deliverAs: "followUp" },
+				);
+		});
 		await select(ctx, ctx.model);
 	});
 	pi.on("model_select", (event, ctx) => select(ctx, event.model));
 	pi.on("turn_start", () => host?.bindings.turns.set(true));
 	pi.on("turn_end", () => host?.bindings.turns.set(false));
 	pi.on("agent_end", () => host?.bindings.turns.set(false));
+	pi.on("agent_before_settle", ({ outcome }) => {
+		if (host) host.interrupted = outcome === "aborted";
+	});
 	pi.on("context_with_system", async ({ messages }) => {
 		if (!guides.size) return;
 		const declarations = new Map<string, object>();

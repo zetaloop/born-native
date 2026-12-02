@@ -206,16 +206,35 @@ export function callSubject(
 	);
 }
 
-export function callNotes(args: Record<string, unknown>, cwd: string) {
+export function callNotes(
+	args: Record<string, unknown>,
+	cwd: string,
+	source?: string,
+) {
 	const timeout = args.timeout_ms ?? args.timeoutMs ?? args.timeout;
 	return [
 		pathLabel(args.workdir, cwd),
-		args.tty === true ? "PTY" : "",
+		args.tty === true || args.pty === true ? "PTY" : "",
+		args.async === true ? "background" : "",
 		typeof args.yield_time_ms === "number"
 			? `yield ${args.yield_time_ms} ms`
 			: "",
-		typeof timeout === "number" ? `timeout ${timeout} ms` : "",
+		typeof timeout === "number"
+			? `timeout ${timeout}${source === "omp" || source === "pi" ? "s" : " ms"}`
+			: "",
 	].filter(Boolean);
+}
+
+export function backgroundJob(data: Record<string, unknown>) {
+	return (
+		text(data.backgroundTaskId) ||
+		(record(data.async) && data.async.state === "running"
+			? text(data.async.jobId)
+			: "") ||
+		(data.kind === "background" || data.kind === "promoted"
+			? text(data.jobId)
+			: "")
+	);
 }
 
 export function shellDisplay(
@@ -227,12 +246,7 @@ export function shellDisplay(
 		name === "exec_command" || name === "write_stdin"
 			? commandOutput(output)
 			: undefined;
-	const id =
-		status?.sessionId ??
-		data.backgroundTaskId ??
-		(data.kind === "background" || data.kind === "promoted"
-			? data.jobId
-			: undefined);
+	const id = status?.sessionId ?? backgroundJob(data);
 	const exitCode =
 		status?.exitCode ??
 		(typeof data.exitCode === "number" ? data.exitCode : undefined);

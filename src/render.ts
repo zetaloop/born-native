@@ -18,6 +18,7 @@ import {
 import { Container, Markdown, Text } from "@earendil-works/pi-tui";
 import { commandOutput } from "./codex-output.ts";
 import {
+	backgroundJob,
 	commandAction,
 	compactSummary,
 	fileChanges,
@@ -226,7 +227,7 @@ function title(name: string, subject: unknown, theme: Theme) {
 		.join(" ");
 }
 
-function renderers(name: string, cwd: string): ToolRenderers {
+function renderers(name: string, cwd: string, source?: string): ToolRenderers {
 	switch (name) {
 		case "read": {
 			const read = builtIn(createReadToolDefinition, cwd);
@@ -356,13 +357,19 @@ function renderers(name: string, cwd: string): ToolRenderers {
 							0,
 							0,
 						);
-					const timeoutMs = args.timeout_ms ?? args.timeoutMs ?? args.timeout;
+					const timeout = args.timeout_ms ?? args.timeoutMs ?? args.timeout;
 					const shellArgs = {
 						command: args.cmd ?? args.command,
 						timeout:
-							typeof timeoutMs === "number" ? timeoutMs / 1000 : undefined,
+							typeof timeout === "number"
+								? source === "omp"
+									? timeout
+									: timeout / 1000
+								: undefined,
 					};
 					const notes = [pathLabel(args.workdir, ctx.cwd)];
+					if (args.async === true) notes.push("background");
+					if (args.pty === true) notes.push("PTY");
 					if (ctx.expanded && typeof args.description === "string")
 						notes.push(text(args.description));
 					if (name === "exec_command") {
@@ -387,19 +394,11 @@ function renderers(name: string, cwd: string): ToolRenderers {
 					if (name !== "exec_command" && name !== "write_stdin") {
 						const data = nativeDetails(result);
 						if (!options.expanded && !options.isPartial) {
-							if (typeof data.backgroundTaskId === "string")
+							const job = backgroundJob(data);
+							if (job)
 								result = displayOutput(
 									result,
-									() =>
-										`Running in background (${text(data.backgroundTaskId)})`,
-								);
-							else if (
-								(data.kind === "background" || data.kind === "promoted") &&
-								typeof data.jobId === "string"
-							)
-								result = displayOutput(
-									result,
-									() => `Started background job ${text(data.jobId)}`,
+									() => `Running in background (${job})`,
 								);
 							else if (data.card === "terminal") {
 								const status = data.signal
@@ -655,7 +654,7 @@ export function toolRenderers(
 		if (Object.hasOwn(factories, name))
 			return builtIn(factories[name as keyof typeof factories], cwd);
 	}
-	const base = renderers(name, cwd);
+	const base = renderers(name, cwd, source);
 	const render = base.renderResult;
 	if (!render) return base;
 	return {

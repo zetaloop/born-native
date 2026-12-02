@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { Tool } from "@opencode/plugin/effect";
-import { Effect, Stream } from "effect";
+import { Context, Effect, Stream } from "effect";
 import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
 import {
 	currentBinding,
@@ -14,6 +14,7 @@ import { ProgramTurns, programCatalog } from "./program.ts";
 import { readSettings } from "./settings.ts";
 
 const id = "@zetaloop/born-native";
+const output = Context.Service("@opencode/ToolOutput");
 const categories = new Map(
 	Object.entries({
 		read: "edit",
@@ -77,20 +78,49 @@ export default {
 			)
 				? yield* requestPrograms(host)
 				: undefined;
+			const run = Effect.runPromiseWith(yield* Effect.context());
 			function session(sid) {
 				let state = sessions.get(sid);
 				if (!state) {
 					state = {
-						sources: createSources(settings),
+						sources: createSources(settings, {
+							deliver: ({ kind, content }) =>
+								run(deliver(sid, state, kind, content)),
+						}),
 						tools: new Map(),
 						history: [],
 						warnings: new Set(),
 						turns: new ProgramTurns(),
+						interrupted: false,
 					};
 					sessions.set(sid, state);
 				}
 				return state;
 			}
+			const deliver = Effect.fnUntraced(function* (sid, state, kind, content) {
+				if (sessions.get(sid) !== state) return;
+				const parts = [];
+				for (const b of typeof content === "string"
+					? [{ type: "text", text: content }]
+					: content) {
+					if (b.type === "text") parts.push(b.text);
+					else {
+						const ext = /^image\/(\w+)$/.exec(b.mimeType)?.[1];
+						parts.push(
+							yield* (yield* output).save(
+								Buffer.from(b.data, "base64"),
+								ext ? `.${ext}` : "",
+							),
+						);
+					}
+				}
+				yield* host.session.synthetic({
+					sessionID: sid,
+					text: parts.join("\n"),
+					description: kind,
+					resume: !state.interrupted,
+				});
+			});
 			function release(sid) {
 				const state = sessions.get(sid);
 				sessions.delete(sid);
@@ -99,12 +129,28 @@ export default {
 			yield* Effect.addFinalizer(() =>
 				Effect.promise(() => Promise.all(Array.from(sessions.keys(), release))),
 			);
-			yield* host.event.subscribe({ types: ["session.deleted"] }).pipe(
-				Stream.runForEach((e) =>
-					Effect.promise(() => release(e.data.sessionID)),
-				),
-				Effect.forkScoped,
-			);
+			yield* host.event
+				.subscribe({
+					types: [
+						"session.deleted",
+						"session.execution.interrupted",
+						"session.execution.succeeded",
+					],
+				})
+				.pipe(
+					Stream.runForEach((e) =>
+						e.type === "session.deleted"
+							? Effect.promise(() => release(e.data.sessionID))
+							: Effect.sync(() => {
+									const s = sessions.get(e.data.sessionID);
+									if (s)
+										s.interrupted =
+											e.type === "session.execution.interrupted" &&
+											e.data.reason === "user";
+								}),
+					),
+					Effect.forkScoped,
+				);
 			yield* host.session.hook("experimental.idle", (e) =>
 				Effect.sync(() => sessions.get(e.sessionID)?.turns.set(false)),
 			);

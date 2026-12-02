@@ -18,6 +18,7 @@ const categories = new Map(
 		ast_grep: "grep",
 		find: "grep",
 		web_search: "search",
+		bash: "shell",
 	}),
 );
 const form = (t) => ({
@@ -38,6 +39,21 @@ async function open(sdk, send) {
 		cacheWarming: "off",
 	});
 	const scope = new AsyncLocalStorage();
+	session.setClientBridge({ capabilities: {}, deferAgentInitiatedTurns: true });
+	const unsubscribe = session.subscribe((event) => {
+		const m = event.message;
+		if (
+			event.type === "message_end" &&
+			m?.role === "custom" &&
+			["async-result", "async-notify", "launch-completion"].includes(
+				m.customType,
+			)
+		)
+			send({
+				method: "notice",
+				params: { kind: m.customType, content: m.content, details: m.details },
+			});
+	});
 	const base = session
 		.getAllToolNames()
 		.map((n) => session.getToolByName(n)?.session)
@@ -191,6 +207,7 @@ async function open(sdk, send) {
 			);
 		},
 		async close() {
+			unsubscribe();
 			for (const p of approvals.values()) p.resolve(false);
 			await session.dispose();
 		},

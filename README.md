@@ -37,7 +37,7 @@ Use `source/tool:alias` to register an imported tool under a different name, for
 | `claude` | `Read`, `Write`, `Edit`, `NotebookEdit` | `Bash`, `PowerShell`                                 | `Glob`, `Grep`                     | `WebSearch`, `WebFetch`   |
 | `dsh`    | `read`, `read_image`, `write`, `edit`   | `bash`, `pwsh`, `job_list`, `job_output`, `job_kill` | `glob`, `grep`                     | `web_search`, `web_fetch` |
 | `pi`     | `read`, `write`, `edit`                 | `bash`, `powershell`                                 | `grep`, `find`, `ls`               |                           |
-| `omp`    | `read`, `write`, `edit`, `ast_edit`     |                                                      | `glob`, `grep`, `ast_grep`, `find` | `web_search`              |
+| `omp`    | `read`, `write`, `edit`, `ast_edit`     | `bash`                                               | `glob`, `grep`, `ast_grep`, `find` | `web_search`              |
 
 The top-level `shell` asks the source for `bash`, `pwsh` or `zsh`. Each source chooses the executable. Omit `shell` to use its default. An explicit shell tool or a Codex `shell` argument takes precedence. DSH offers the shells registered by its profile. Claude Code’s `Bash` tool on Windows requires Git Bash.
 
@@ -48,6 +48,8 @@ Select `codex/web.run` for Codex standalone web search. It is exposed as `web_ru
 An explicit `pi` selection uses the Pi SDK and its file and shell settings in every host. `builtin` uses the tools already present in the current host.
 
 OMP applies its editing settings, including `edit.modelVariants`, to the model making the call. Its read output uses the line anchors expected by the selected edit format. Optional tools such as `ast_grep` and `find` follow OMP’s settings and available services.
+
+OMP’s `bash` uses its persistent embedded shell. Background commands deliver their output to the calling session and can start a new turn there. DeepSeek Harness respects its `completionDelivery` setting.
 
 For `codemode`, `pi` provides the JavaScript `codemode` tool and `dsh` provides the TypeScript `run_code` tool using its configured runtime. Programs call the tools admitted by the consumer. Pi’s `only` mode exposes ordinary tools inside programs; its default mode also exposes them directly.
 

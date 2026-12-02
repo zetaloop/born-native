@@ -1,5 +1,6 @@
 import { commandOutput } from "./codex-output.ts";
 import {
+	backgroundJob,
 	callNotes,
 	callSubject,
 	compactSummary,
@@ -49,8 +50,9 @@ export function presentation(tool, args, result, cwd) {
 			.map((b) => b.text)
 			.join("\n");
 		const status = tool.source === "codex" ? commandOutput(raw) : undefined;
-		const terminalId = status?.sessionId ?? data.backgroundTaskId;
-		const notes = callNotes(args, cwd);
+		const terminalId = status?.sessionId ?? backgroundJob(data);
+		const exitCode = status?.exitCode ?? data.exitCode;
+		const notes = callNotes(args, cwd, tool.source);
 		row.summary = [
 			subject,
 			...notes,
@@ -58,11 +60,11 @@ export function presentation(tool, args, result, cwd) {
 		]
 			.filter(Boolean)
 			.join("  ");
-		if (!result.isError || status?.exitCode !== undefined)
+		if (!result.isError || exitCode !== undefined)
 			row.terminal = {
 				command: text(args.cmd ?? args.command ?? data.command) || subject,
-				cwd: args.workdir ?? cwd,
-				...(status?.exitCode !== undefined && { exitCode: status.exitCode }),
+				cwd: data.cwd ?? args.workdir ?? cwd,
+				...(exitCode !== undefined && { exitCode }),
 				...(terminalId && { running: true }),
 			};
 		if (status)

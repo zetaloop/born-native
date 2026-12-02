@@ -1,17 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { record } from "./settings.ts";
+import { record, type Settings } from "./settings.ts";
 import type {
 	Confirm,
 	ConsumerModel,
+	Deliver,
 	NativeTool,
+	Notice,
 	Result,
 	Source,
 	Update,
 } from "./source.ts";
 import { paired } from "./stdio.ts";
 
-async function start(cwd: string, env: NodeJS.ProcessEnv) {
+async function start(cwd: string, env: NodeJS.ProcessEnv, deliver?: Deliver) {
 	const updates = new Map<string, Update>(),
 		confirmations = new Map<string, Confirm>();
 	const worker = fileURLToPath(
@@ -25,6 +27,16 @@ async function start(cwd: string, env: NodeJS.ProcessEnv) {
 		(m) => {
 			const p = m.params;
 			if (!record(p)) return;
+			if (
+				m.method === "notice" &&
+				typeof p.kind === "string" &&
+				(typeof p.content === "string" || Array.isArray(p.content))
+			) {
+				void Promise.resolve(deliver?.(p as unknown as Notice)).catch((e) =>
+					console.error("OMP notification:", e),
+				);
+				return;
+			}
 			if (
 				m.method === "output" &&
 				record(p.result) &&
@@ -100,13 +112,26 @@ async function start(cwd: string, env: NodeJS.ProcessEnv) {
 	};
 }
 
-export function omp(environment = () => process.env): Source {
+export function omp(
+	settings: Settings,
+	environment = () => process.env,
+	deliver?: Deliver,
+): Source {
 	const sessions = new Map<string, ReturnType<typeof start>>();
 	return {
-		async tools(cwd, _choices, lookup) {
+		async tools(cwd, choices, lookup) {
+			if (
+				choices.some((c) => c.category === "shell" && !c.name) &&
+				!choices.some((c) => c.category === "shell" && c.name === "bash") &&
+				settings.shell &&
+				settings.shell !== "bash"
+			)
+				throw new Error(
+					`OMP's model shell is bash; ${settings.shell} is unavailable`,
+				);
 			let worker = sessions.get(cwd);
 			if (!worker) {
-				worker = start(cwd, environment());
+				worker = start(cwd, environment(), deliver);
 				sessions.set(cwd, worker);
 			}
 			try {

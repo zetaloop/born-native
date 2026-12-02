@@ -16,11 +16,11 @@ import {
 const caption = (value, style = "muted") =>
 	jsx("text", { spans: [{ t: value, s: style }] });
 
-export function toolRenderers({ name, category }, cwd) {
+export function toolRenderers({ name, category, source }, cwd) {
 	return {
 		renderCall(args = {}, options) {
 			const subject = callSubject(name, args, cwd);
-			const notes = category === "shell" ? callNotes(args, cwd) : [];
+			const notes = category === "shell" ? callNotes(args, cwd, source) : [];
 			if (options.expanded && args.description)
 				notes.push(text(args.description));
 			return jsx("text", {
