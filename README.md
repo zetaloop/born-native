@@ -37,7 +37,7 @@ Use `source/tool:alias` to register an imported tool under a different name, for
 | `claude` | `Read`, `Write`, `Edit`, `NotebookEdit` | `Bash`, `PowerShell`                                 | `Glob`, `Grep`                     | `WebSearch`, `WebFetch`   |
 | `dsh`    | `read`, `read_image`, `write`, `edit`   | `bash`, `pwsh`, `job_list`, `job_output`, `job_kill` | `glob`, `grep`                     | `web_search`, `web_fetch` |
 | `pi`     | `read`, `write`, `edit`                 | `bash`, `powershell`                                 | `grep`, `find`, `ls`               |                           |
-| `omp`    | `read`, `write`, `edit`, `ast_edit`     |                                                      | `glob`, `grep`, `ast_grep`, `find` |                           |
+| `omp`    | `read`, `write`, `edit`, `ast_edit`     |                                                      | `glob`, `grep`, `ast_grep`, `find` | `web_search`              |
 
 The top-level `shell` asks the source for `bash`, `pwsh` or `zsh`. Each source chooses the executable. Omit `shell` to use its default. An explicit shell tool or a Codex `shell` argument takes precedence. DSH offers the shells registered by its profile. Claude Code’s `Bash` tool on Windows requires Git Bash.
 

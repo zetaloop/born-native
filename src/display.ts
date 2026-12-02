@@ -60,6 +60,14 @@ export function compactSummary(
 		return count(data.matchCount, "match", "matches");
 	if (name === "glob" && typeof data.fileCount === "number")
 		return count(data.fileCount, "file");
+	if (name === "web_search") {
+		const n =
+			data.sourceCount ??
+			(record(data.response) && Array.isArray(data.response.sources)
+				? data.response.sources.length
+				: undefined);
+		if (typeof n === "number") return count(n, "source");
+	}
 	if (data.card === "read")
 		return lineRange(
 			data.offset,

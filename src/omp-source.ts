@@ -65,6 +65,8 @@ async function start(cwd: string, env: NodeJS.ProcessEnv) {
 									model,
 									observe: !!context?.update,
 									confirm: !!context?.confirm,
+									structured:
+										context?.programValue || context?.display === "rows",
 								},
 								signal,
 							);
@@ -82,7 +84,10 @@ async function start(cwd: string, env: NodeJS.ProcessEnv) {
 								...value,
 								isError:
 									r.isError === true ||
-									(record(r.details) && r.details.isError === true),
+									(record(r.details) &&
+										(r.details.isError === true ||
+											(t.name === "web_search" &&
+												typeof r.details.error === "string"))),
 							} as Result;
 						} finally {
 							updates.delete(token);

@@ -17,6 +17,7 @@ const categories = new Map(
 		grep: "grep",
 		ast_grep: "grep",
 		find: "grep",
+		web_search: "search",
 	}),
 );
 const form = (t) => ({
@@ -156,6 +157,21 @@ async function open(sdk, send) {
 							: undefined,
 						base.getToolContext?.(),
 					);
+					if (
+						p.name === "web_search" &&
+						!p.structured &&
+						result.details?.response
+					) {
+						const { response, ...details } = result.details;
+						return {
+							...result,
+							details: {
+								...details,
+								provider: response.provider,
+								sourceCount: response.sources.length,
+							},
+						};
+					}
 					const display = result.details?.displayContent;
 					if (
 						display &&
