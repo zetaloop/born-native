@@ -11,7 +11,7 @@
 	},
 	"license": "MIT",
 	"engines": {
-		"node": ">=24.4.0"
+		"node": ">=24.5.0"
 	},
 	"repository": "github:zetaloop/born-native",
 	"keywords": [
@@ -33,7 +33,7 @@
 		]
 	},
 	"scripts": {
-		"build": "node scripts/protocol.mjs && tsc -p tsconfig.build.json",
+		"build": "node --use-env-proxy scripts/protocol.mjs && tsc -p tsconfig.build.json",
 		"prepack": "pnpm build",
 		"format": "biome check --write .",
 		"check": "biome check --error-on-warnings . && tsc --noEmit"
