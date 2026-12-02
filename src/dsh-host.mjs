@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
 import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
 import { presentation } from "./dsh-display.mjs";
-import { applyStore, programCatalog } from "./program.ts";
+import { applyStore, ProgramTurns, programCatalog } from "./program.ts";
 import { readSettings } from "./settings.ts";
 
 export const name = "born-native-tools";
@@ -90,21 +90,57 @@ function attach(ctx, service, config) {
 		};
 	}
 	const pipelines = new WeakMap();
+	const grammars = new WeakMap();
 	const specs = (defs) =>
 		defs
 			.filter((d) => !controls.has(d))
 			.map((d) => ({
 				...projectToolSchema(d, false),
+				...(grammars.has(d) && { grammar: grammars.get(d) }),
 				outputSchema: d.output.schema,
 			}));
-	function bindings(exec) {
+	const windows = new WeakMap();
+	ctx.on("session/event", (s, e) => {
+		const turns = windows.get(s);
+		if (e.type === "step/start") turns?.set(true);
+		else if (e.type === "turn/end" || e.type === "step/end") turns?.set(false);
+	});
+	function bindings(exec, mode) {
 		const nested = pipelines.get(service.selectExecutor(exec.agent));
 		if (!nested)
 			throw new Error("This DSH executor does not expose program bindings");
 		const tools = specs(service.definitions(exec.agent, exec.toolSet));
+		const session = exec.agent.session;
+		let turns = windows.get(session);
+		if (!turns) {
+			turns = new ProgramTurns();
+			windows.set(session, turns);
+		}
+		turns.set(true);
+		let toolSet = exec.toolSet;
+		if (mode === "snapshot") {
+			const original = new Map(toolSet.view(exec.agent));
+			toolSet = {
+				view: (scope) => (scope === exec.agent ? original : new Map()),
+			};
+			routes.set(toolSet, routes.get(exec.toolSet));
+		}
 		let seq = 0;
 		return {
 			tools,
+			ready: turns.ready,
+			notify: (text) =>
+				exec.agent.inject(
+					host("@deepseek-ai/dsh-llm").createUserMessage({
+						content: [{ type: "text", text }],
+						source: {
+							kind: "born-native",
+							form: "notice",
+							summary: "Code Mode",
+							callId: exec.callId,
+						},
+					}),
+				),
 			store: store(exec.agent.session),
 			async call(name, args, signal) {
 				const prep = await nested.prepare({
@@ -115,7 +151,7 @@ function attach(ctx, service, config) {
 					rootCallId: exec.rootCallId,
 					parent: exec.token,
 					agent: exec.agent,
-					toolSet: exec.toolSet,
+					toolSet,
 				});
 				const r = await nested.complete(
 					prep.exec,
@@ -141,7 +177,7 @@ function attach(ctx, service, config) {
 		};
 	}
 	function definition(
-		{ name, description, parameters, outputSchema, project, category },
+		{ name, description, parameters, outputSchema, project, category, grammar },
 		cwd,
 	) {
 		const views = new WeakMap();
@@ -164,7 +200,9 @@ function attach(ctx, service, config) {
 				const result = replacements.has(exec)
 					? await tool.project(args, replacements.get(exec), exec.signal)
 					: await tool.call(args, exec.signal, {
-							...(category === "codemode" && { program: bindings(exec) }),
+							...(category === "codemode" && {
+								program: bindings(exec, tool.bindings),
+							}),
 							searchHistory: history,
 							userText: () => history().at(-1)?.text,
 							confirm: async (title, message) =>
@@ -255,9 +293,11 @@ function attach(ctx, service, config) {
 				}
 			});
 			if (category === "codemode") controls.add(native);
+			if (grammar) grammars.set(native, grammar);
 			return native;
 		}
 		if (category === "codemode") controls.add(definition);
+		if (grammar) grammars.set(definition, grammar);
 		return definition;
 	}
 

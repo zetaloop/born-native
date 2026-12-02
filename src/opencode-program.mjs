@@ -5,6 +5,9 @@ import { applyStore } from "./program.ts";
 const sessions = Context.Service("@opencode/SessionContext"),
 	registry = Context.Service("@opencode/Tool"),
 	history = Context.Service("@opencode/SessionStore");
+const background = Context.Reference("@opencode/CodeModeJob", {
+	defaultValue: () => undefined,
+});
 export const storeKey = "born-native/codemode-store";
 export const readStore = (sessionID) =>
 	Effect.gen(function* () {
@@ -26,6 +29,10 @@ export const readStore = (sessionID) =>
 	});
 export const currentProgram = Context.Reference(
 	"@zetaloop/born-native/Program",
+	{ defaultValue: () => undefined },
+);
+export const currentBinding = Context.Reference(
+	"@zetaloop/born-native/Binding",
 	{ defaultValue: () => undefined },
 );
 // Session hooks expose copied declarations. Pair them with the executor of that exact request.
@@ -134,23 +141,36 @@ export const programFor = (snapshot, groups, registered, slots) =>
 				return {
 					tools,
 					async call(name, input, signal) {
-						const r = await run(
-							snapshot.execute({
+						const target = plan.tools.get(name);
+						const operation = snapshot
+							.execute({
 								...call,
+								progress: () => Effect.void,
+								cancel: undefined,
 								definitions: routed,
 								call: { id: `${call.id}/${++seq}`, name, input },
-							}),
+							})
+							.pipe(Effect.provideService(background, undefined));
+						const r = await run(
+							Effect.scoped(
+								target
+									? Effect.provideService(operation, currentBinding, {
+											key: slots.get(target),
+											tool: target,
+										})
+									: operation,
+							),
 							{ signal },
 						);
 						const content = r.content.map((b) => {
 							if (b.type === "text") return b;
 							if (
 								b.type === "file" &&
-								b.mime.startsWith("image/") &&
+								(b.mime.startsWith("image/") || b.mime.startsWith("audio/")) &&
 								b.uri.startsWith(`data:${b.mime};base64,`)
 							)
 								return {
-									type: "image",
+									type: b.mime.startsWith("image/") ? "image" : "audio",
 									mimeType: b.mime,
 									data: b.uri.slice(b.uri.indexOf(",") + 1),
 								};

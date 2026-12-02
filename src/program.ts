@@ -1,6 +1,27 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { once } from "node:events";
 import { record } from "./settings.ts";
 import type { Program } from "./source.ts";
 import type { Stdio } from "./stdio.ts";
+
+export const programValue = new AsyncLocalStorage<{
+	source: string;
+	name: string;
+	encoded?: boolean;
+}>();
+
+export class ProgramTurns extends EventTarget {
+	private active = false;
+	set(active: boolean) {
+		if (this.active === active) return;
+		this.active = active;
+		if (active) this.dispatchEvent(new Event("turn"));
+	}
+	ready = async (signal: AbortSignal) => {
+		signal.throwIfAborted();
+		while (!this.active) await once(this, "turn", { signal });
+	};
+}
 
 export function applyStore(state: Map<string, unknown>, delta: unknown) {
 	if (!record(delta) || !record(delta.set) || !Array.isArray(delta.delete))

@@ -1,4 +1,5 @@
-import type { Category, Choice } from "./settings.ts";
+import { toLlmContent } from "@earendil-works/pi-mcp";
+import { type Category, type Choice, record } from "./settings.ts";
 
 export type Json =
 	| string
@@ -9,12 +10,25 @@ export type Json =
 	| { [key: string]: Json };
 export type Content =
 	| { type: "text"; text: string }
-	| { type: "image"; data: string; mimeType: string };
+	| { type: "image"; data: string; mimeType: string }
+	| { type: "audio"; data: string; mimeType: string };
 export interface Result {
 	content: Content[];
 	isError?: boolean;
 	structuredContent?: Json;
 	details?: unknown;
+}
+export function inlineResult(result: Result) {
+	if (result.content.every((b) => b.type !== "audio"))
+		return { ...result, content: result.content };
+	return {
+		...result,
+		content: toLlmContent(result),
+		details: {
+			...(record(result.details) ? result.details : {}),
+			audio: result.content.filter((b) => b.type === "audio"),
+		},
+	};
 }
 export type Update = (result: {
 	content: Content[];
@@ -61,6 +75,7 @@ export interface NativeTool extends ToolSpec {
 		context?: {
 			display?: "summary" | "rows";
 			structured?: boolean;
+			programValue?: boolean;
 			confirm?: Confirm;
 			userText?: () => string | undefined;
 			searchHistory?: () => ConversationText[];
@@ -72,6 +87,8 @@ export interface NativeTool extends ToolSpec {
 
 /** Bindings belong to the consumer's current invocation, including its permission checks. */
 export interface Program {
+	ready?(signal: AbortSignal): Promise<void>;
+	notify?(text: string): void | Promise<void>;
 	store?: {
 		read(): Record<string, unknown> | Promise<Record<string, unknown>>;
 		write(changes: unknown): void;

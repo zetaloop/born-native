@@ -4,8 +4,9 @@ import { BUILTIN_TOOLS } from "@oh-my-pi/pi-coding-agent/tools";
 import { normalizeToolName } from "@oh-my-pi/pi-coding-agent/tools/builtin-names";
 import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
 import { toolRenderers } from "./omp-render.mjs";
-import { branchStore } from "./program.ts";
+import { branchStore, ProgramTurns } from "./program.ts";
 import { readSettings } from "./settings.ts";
+import { inlineResult } from "./source.ts";
 
 const builtins = {
 	edit: ["read", "write", "edit", "ast_edit"],
@@ -58,20 +59,22 @@ function definition(name, tool, cwd, bindings) {
 						.filter((e) => e.type === "message")
 						.map((e) => e.message),
 				);
-			return tool.call(args, signal, {
-				display: "rows",
-				structured: false,
-				...(tool.category === "codemode" && {
-					program: bindings(id, ctx, tool.bindings),
+			return inlineResult(
+				await tool.call(args, signal, {
+					display: "rows",
+					structured: false,
+					...(tool.category === "codemode" && {
+						program: bindings(id, ctx, tool.bindings),
+					}),
+					...(update && { update: (partial) => update(inlineResult(partial)) }),
+					searchHistory: history,
+					userText: () => history().at(-1)?.text,
+					...(ctx.hasUI && {
+						confirm: (title, message) =>
+							ctx.ui.confirm(title, message, { signal }),
+					}),
 				}),
-				update,
-				searchHistory: history,
-				userText: () => history().at(-1)?.text,
-				...(ctx.hasUI && {
-					confirm: (title, message) =>
-						ctx.ui.confirm(title, message, { signal }),
-				}),
-			});
+			);
 		},
 	};
 }
@@ -83,6 +86,7 @@ export default async function bornNative(omp) {
 	const changed = new Map(),
 		owned = new Map();
 	const restoreDocs = [];
+	const turns = new ProgramTurns();
 	let queue = Promise.resolve();
 	function programTools() {
 		return session.getEvalBridgeToolNames().flatMap((name) => {
@@ -97,6 +101,9 @@ export default async function bornNative(omp) {
 							name,
 							description: t.description,
 							parameters: toolWireSchema(t),
+							...(t.customFormat?.syntax === "lark" && {
+								grammar: t.customFormat.definition,
+							}),
 							outputSchema: t.outputSchema,
 						},
 					];
@@ -116,6 +123,14 @@ export default async function bornNative(omp) {
 		}
 		return {
 			tools,
+			ready: turns.ready,
+			notify: (text) =>
+				omp.sendMessage({
+					customType: "codemode-notify",
+					content: text,
+					display: true,
+					details: { toolCallId: parentToolCallId },
+				}),
 			store: branchStore(
 				() => ctx.sessionManager.getBranch(),
 				(type, data) => omp.appendEntry(type, data),
@@ -312,6 +327,7 @@ export default async function bornNative(omp) {
 		return queue;
 	}
 	async function close() {
+		turns.set(false);
 		unsubscribe?.();
 		unsubscribe = undefined;
 		await queue.catch(() => {});
@@ -347,6 +363,9 @@ export default async function bornNative(omp) {
 		await refresh(context);
 	}
 	omp.on("session_start", start);
+	omp.on("turn_start", () => turns.set(true));
+	omp.on("turn_end", () => turns.set(false));
+	omp.on("agent_end", () => turns.set(false));
 	omp.on("session_switch", start);
 	omp.on("before_agent_start", async (_event, context) => {
 		if (sources) await refresh(context);

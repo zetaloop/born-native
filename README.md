@@ -8,7 +8,7 @@ From this checkout, run `pnpm install`, then `pi install .` for Pi or `omp plugi
 
 For OpenCode, add the checkout's file URL to `plugins` in `opencode.json`. List Born Native before other external plugins to let it identify built-in tools for replacement. Tools changed by another plugin keep their definitions.
 
-For DeepSeek Harness, run `pnpm build`, then `dsh plugin --profile web add <absolute-checkout-path>` with the profile you use. Building from source requires `protoc` and access to GitHub.
+For DeepSeek Harness or Codex Code Mode, run `pnpm build` when using a source checkout. This requires `protoc` and access to GitHub. Install into DeepSeek Harness with `dsh plugin --profile web add <absolute-checkout-path>` using the profile you run.
 
 Create `~/.config/born-native/config.json`, or `$XDG_CONFIG_HOME/born-native/config.json` when `XDG_CONFIG_HOME` is set. Use the `pi`, `omp`, `opencode` or `dsh` section for the corresponding host.
 
@@ -47,6 +47,8 @@ Select `codex/web.run` for Codex standalone web search. It is exposed as `web_ru
 An explicit `pi` selection uses the Pi SDK and its file and shell settings in every host. `builtin` uses the tools already present in the current host.
 
 For `codemode`, `pi` provides the JavaScript `codemode` tool and `dsh` provides the TypeScript `run_code` tool using its configured runtime. Programs call the tools admitted by the consumer. Pi’s `only` mode exposes ordinary tools inside programs; its default mode also exposes them directly.
+
+`codex` provides `exec` and `wait`. A program that yields a cell ID continues with its original tool bindings; `wait` collects new output or terminates the cell. In OMP, use `"codemode": ["codex", "codex/wait:wait_cell"]` to keep its existing `wait` for background jobs.
 
 In DeepSeek Harness, selections apply to the agent’s direct tools or its PTC bindings, according to the active preset. In a PTC preset, selecting another Code Mode replaces `run_code`; ordinary tools remain available only inside programs. Source processes inherit the same filtered environment as DSH stdio tools. A selected `dsh` source also receives the agent’s sandbox mode.
 

@@ -2,13 +2,14 @@ import { Tool } from "@opencode/plugin/effect";
 import { Effect, Stream } from "effect";
 import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
 import {
+	currentBinding,
 	currentProgram,
 	programFor,
 	readStore,
 	requestPrograms,
 	storeKey,
 } from "./opencode-program.mjs";
-import { programCatalog } from "./program.ts";
+import { ProgramTurns, programCatalog } from "./program.ts";
 import { readSettings } from "./settings.ts";
 
 const id = "@zetaloop/born-native";
@@ -75,6 +76,7 @@ export default {
 						tools: new Map(),
 						history: [],
 						warnings: new Set(),
+						turns: new ProgramTurns(),
 					};
 					sessions.set(sid, state);
 				}
@@ -93,6 +95,9 @@ export default {
 					Effect.promise(() => release(e.data.sessionID)),
 				),
 				Effect.forkScoped,
+			);
+			yield* host.session.hook("experimental.idle", (e) =>
+				Effect.sync(() => sessions.get(e.sessionID)?.turns.set(false)),
 			);
 
 			let original = new Map();
@@ -141,19 +146,34 @@ export default {
 										? (yield* currentProgram)?.bind(call, run)
 										: undefined;
 								let writes;
-								if (program)
+								if (program) {
+									program.ready = state.turns.ready;
+									program.notify = (text) =>
+										run(
+											host.session.synthetic({
+												sessionID: call.sessionID,
+												text,
+												description: "Code Mode",
+												metadata: { source: "codemode", callID: call.id },
+											}),
+										);
 									program.store = {
 										read: () => run(readStore(call.sessionID)),
 										write: (delta) => {
 											writes = delta;
 										},
 									};
+								}
 								const group = state.tools
 									.get(provider)
 									?.groups.find((g) => g.category === tool.category);
-								const target = group?.tools.find(
-									(t) => t.name === tool.name && t.source === tool.source,
-								);
+								const pinned = yield* currentBinding;
+								const target =
+									pinned?.key === key
+										? pinned.tool
+										: group?.tools.find(
+												(t) => t.name === tool.name && t.source === tool.source,
+											);
 								if (!target)
 									return yield* failed(
 										group?.error ??
@@ -207,7 +227,7 @@ export default {
 										output: result.structuredContent,
 									}),
 									content: result.content.map((b) =>
-										b.type === "image"
+										b.type !== "text"
 											? {
 													type: "file",
 													mime: b.mimeType,
@@ -243,8 +263,10 @@ export default {
 						delete event.tools[key];
 					}
 					const provider = event.model.providerID;
+					sessions.get(event.sessionID)?.turns.set(true);
 					if (!plans.has(provider)) return;
 					const state = session(event.sessionID);
+					state.turns.set(true);
 					state.history = searchHistory(event.messages);
 					let entry = state.tools.get(provider);
 					if (entry?.model !== event.model.id) {

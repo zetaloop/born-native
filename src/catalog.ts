@@ -2,6 +2,7 @@ import { claude } from "./claude.ts";
 import { codex } from "./codex.ts";
 import { dsh } from "./dsh.ts";
 import { pi } from "./pi-source.ts";
+import { programValue } from "./program.ts";
 import {
 	type Category,
 	type Choice,
@@ -81,6 +82,21 @@ export async function discover(
 				name,
 				nativeName,
 				description,
+				async call(args, signal, context) {
+					const scope = programValue.getStore();
+					if (
+						scope?.source !== source ||
+						scope.name !== name ||
+						tool.category === "codemode"
+					)
+						return tool.call(args, signal, context);
+					const result = await tool.call(args, signal, {
+						...context,
+						programValue: true,
+					});
+					scope.encoded = true;
+					return result;
+				},
 				...(tool.promptGuidelines && {
 					promptGuidelines: tool.promptGuidelines.map(references),
 				}),

@@ -8,7 +8,7 @@ import {
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { discover, type SelectedTool, searchHistory } from "./catalog.ts";
-import { branchStore, programCatalog } from "./program.ts";
+import { branchStore, ProgramTurns, programCatalog } from "./program.ts";
 import { toolRenderers } from "./render.ts";
 import {
 	type Category,
@@ -18,7 +18,12 @@ import {
 	type Settings,
 	selections,
 } from "./settings.ts";
-import type { NativeTool, ProgramTool, Source } from "./source.ts";
+import {
+	inlineResult,
+	type NativeTool,
+	type ProgramTool,
+	type Source,
+} from "./source.ts";
 
 const builtins: Record<Category, readonly string[]> = {
 	edit: ["read", "write", "edit"],
@@ -36,11 +41,13 @@ function programBindings(session: AgentSession) {
 		_getCallableTools(
 			active?: ReadonlySet<string>,
 		): ExtensionToolContext["tools"];
+		_nestedToolCalls?: { scopes: Map<string, unknown> };
 	};
 	const scope = new AsyncLocalStorage<ExtensionToolContext["tools"]>();
 	let restore: (() => void) | undefined;
 	return {
-		capture(tools: ExtensionToolContext["tools"]) {
+		turns: new ProgramTurns(),
+		capture(tools: ExtensionToolContext["tools"], id: string) {
 			if (!restore) {
 				const lookup = host._getCallableTools;
 				const own = Object.getOwnPropertyDescriptor(host, "_getCallableTools");
@@ -53,7 +60,21 @@ function programBindings(session: AgentSession) {
 					else Reflect.deleteProperty(host, "_getCallableTools");
 				};
 			}
-			return <T>(run: () => T) => scope.run(tools, run);
+			let parent: unknown;
+			return <T>(run: () => T) =>
+				scope.run(tools, () => {
+					const entries = host._nestedToolCalls?.scopes;
+					// Pi retires the parent recorder at yield. Continue its child ID sequence for late calls.
+					const retired = parent && entries && !entries.has(id);
+					if (retired) entries?.set(id, parent);
+					try {
+						const result = run();
+						parent ??= host._nestedToolCalls?.scopes.get(id);
+						return result;
+					} finally {
+						if (retired) entries?.delete(id);
+					}
+				});
 		},
 		close() {
 			restore?.();
@@ -101,8 +122,14 @@ function definition(
 				guide = undefined;
 				callable = loadout.callable.map((t) => {
 					const namespace = loadout.getNamespace(t.name);
+					const sampling = t.constrainedSampling;
 					return {
 						...t,
+						...(sampling &&
+							sampling.type === "grammar" &&
+							sampling.variants.openai_lark && {
+								grammar: sampling.variants.openai_lark,
+							}),
 						promptGuidelines: loadout.getPromptGuidelines(t.name),
 						exposure: loadout.getExposure(t.name),
 						...(namespace && { namespace }),
@@ -141,11 +168,21 @@ function definition(
 			if (!record(args))
 				throw new Error(`Expected an argument object for ${tool.name}`);
 			const captured =
-				tool.bindings === "snapshot" ? bindings.capture(ctx.tools) : undefined;
+				tool.bindings === "snapshot"
+					? bindings.capture(ctx.tools, _id)
+					: undefined;
 			const result = await tool.call(args, signal, {
 				display: "summary",
 				...(tool.category === "codemode" && {
 					program: {
+						ready: bindings.turns.ready,
+						notify: (text) =>
+							pi.sendMessage({
+								customType: "codemode-notify",
+								content: text,
+								display: true,
+								details: { toolCallId: _id },
+							}),
 						tools: ctx.tools.map(
 							(t) => callable.find((d) => d.name === t.name) ?? t,
 						),
@@ -191,10 +228,14 @@ function definition(
 					);
 				},
 				...(update && {
-					update: (result) => update({ ...result, details: result.details }),
+					update: (result) => {
+						const visible = inlineResult(result);
+						update({ ...visible, details: visible.details });
+					},
 				}),
 			});
-			return { ...result, details: result.details };
+			const visible = inlineResult(result);
+			return { ...visible, details: visible.details };
 		},
 	};
 	const describe = tool.describe;
@@ -512,6 +553,9 @@ export function registerSources(
 		await select(ctx, ctx.model);
 	});
 	pi.on("model_select", (event, ctx) => select(ctx, event.model));
+	pi.on("turn_start", () => host?.bindings.turns.set(true));
+	pi.on("turn_end", () => host?.bindings.turns.set(false));
+	pi.on("agent_end", () => host?.bindings.turns.set(false));
 	pi.on("context_with_system", async ({ messages }) => {
 		if (!guides.size) return;
 		const declarations = new Map<string, object>();
