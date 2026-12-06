@@ -120,12 +120,11 @@ export function linkedTools(selected: ReadonlyMap<string, SelectedTool>) {
 		if (!names.size) continue;
 		const references = (s: string) =>
 			s.replace(
-				/(?<=`)[\w.-]+(?=`|\()|(?<=\btools\.)[\w-]+|(?<=\b(?:[Uu]se|[Cc]all|[Ii]nvoke) )[\w.-]+|\b[\w.-]+(?= tools?\b)/g,
+				/(?<=`)[\w.-]+(?=`|\()|(?<=\btools\.)[\w-]+|(?<=\b(?:[Uu]se|[Cc]all|[Ii]nvoke) )[A-Z][\w.-]*|\b[\w.-]+(?= tools?\b)/g,
 				(ref) => names.get(ref) ?? ref,
 			);
 		for (const tool of tools) {
-			const originalDescription = tool.description;
-			const description = references(originalDescription);
+			const description = references(tool.description);
 			const describe = tool.describe;
 			linked.set(tool.name, {
 				...tool,
@@ -142,9 +141,7 @@ export function linkedTools(selected: ReadonlyMap<string, SelectedTool>) {
 						return Object.fromEntries(
 							Object.entries(guides).map(([key, value]) => [
 								names.get(key) ?? key,
-								value.startsWith(originalDescription)
-									? description + value.slice(originalDescription.length)
-									: value,
+								references(value),
 							]),
 						);
 					},
