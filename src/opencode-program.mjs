@@ -139,10 +139,8 @@ export const programFor = (snapshot, groups, registered, slots) =>
 			nested: new Set(nested.keys()),
 			bind(call, run) {
 				let seq = 0;
-				const files = [];
 				return {
 					tools,
-					files,
 					async call(name, input, signal) {
 						const target = plan.tools.get(name);
 						const operation = snapshot
@@ -180,8 +178,9 @@ export const programFor = (snapshot, groups, registered, slots) =>
 									},
 								];
 							if (b.type === "file") {
-								files.push(b);
-								return [];
+								return [
+									{ type: "file", uri: b.uri, mimeType: b.mime, name: b.name },
+								];
 							}
 							throw new Error(`Unsupported OpenCode program result: ${b.type}`);
 						});

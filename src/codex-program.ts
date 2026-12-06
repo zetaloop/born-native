@@ -177,7 +177,7 @@ export async function codexProgram(
 	const pending = new Map<string, AbortController>(),
 		cancelled = new Set<string>();
 	const notifications = new Map<string, AbortController>();
-	const files = new Map<string, NonNullable<Program["files"]>>();
+	const files = new Map<string, Content[]>();
 	const events = host.stream(rpc.openSession, {
 		outputTruncation: OutputTruncation.SERVER,
 	});
@@ -236,6 +236,10 @@ export async function codexProgram(
 				const r = await programValue.run(format, () =>
 					program.call(tool.name, args, signal),
 				);
+				if (scope.cell)
+					files
+						.get(scope.cell)
+						?.push(...r.content.filter((b) => b.type === "file"));
 				signal.throwIfAborted();
 				if (r.isError)
 					throw new Error(
@@ -386,7 +390,7 @@ export async function codexProgram(
 					})) {
 						if (event.case === "started") {
 							scope.cell = event.value.cellId;
-							if (program.files) files.set(scope.cell, program.files);
+							files.set(scope.cell, []);
 							if (signal?.aborted) abort();
 						}
 						if (event.case === "outcome") outcome = event.value;
@@ -438,16 +442,16 @@ export async function codexProgram(
 			signal?.throwIfAborted();
 			if (!outcome) throw new Error(`No Codex result for ${name}`);
 			const collected = files.get(outcome.cellId);
-			if (collected && program?.files && program.files !== collected)
-				program.files.push(...collected.splice(0));
 			if (outcome.outcome.case !== "yielded") files.delete(outcome.cellId);
-			return result(
+			const reply = result(
 				outcome.outcome.case === "yielded"
 					? { ...outcome, cellId: handles.publish(outcome.cellId) }
 					: outcome,
 				(performance.now() - start) / 1000,
 				settings.experimental_show_cell_overhead === true,
 			);
+			if (collected?.length) reply.content.push(...collected.splice(0));
+			return reply;
 		}
 		return {
 			disconnected: () => life.signal.aborted,

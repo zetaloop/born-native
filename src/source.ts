@@ -11,22 +11,58 @@ export type Json =
 export type Content =
 	| { type: "text"; text: string }
 	| { type: "image"; data: string; mimeType: string }
-	| { type: "audio"; data: string; mimeType: string };
+	| { type: "audio"; data: string; mimeType: string }
+	| { type: "file"; uri: string; mimeType: string; name?: string };
 export interface Result {
 	content: Content[];
 	isError?: boolean;
 	structuredContent?: Json;
 	details?: unknown;
 }
+export function mcpContent(content: Content[]) {
+	return content.map((b) => {
+		if (b.type !== "file") return b;
+		const prefix = `data:${b.mimeType};base64,`;
+		if (b.uri.startsWith(prefix))
+			return {
+				type: "resource" as const,
+				resource: {
+					uri: b.name ?? b.mimeType,
+					mimeType: b.mimeType,
+					blob: b.uri.slice(prefix.length),
+				},
+			};
+		return {
+			type: "resource_link" as const,
+			uri: b.uri,
+			name: b.name ?? b.uri,
+			mimeType: b.mimeType,
+		};
+	});
+}
 export function inlineResult(result: Result) {
-	if (result.content.every((b) => b.type !== "audio"))
+	if (result.content.every((b) => b.type === "text" || b.type === "image"))
 		return { ...result, content: result.content };
+	const files = result.content.filter((b) => b.type === "file");
+	const audio = result.content.filter((b) => b.type === "audio");
+	const content = toLlmContent({
+		content: result.content.map((b) =>
+			b.type === "file"
+				? {
+						type: "text" as const,
+						text: `[File: ${b.name ?? b.mimeType} (${b.mimeType})]`,
+					}
+				: b,
+		),
+	});
+	if (!audio.length && !files.length) return { ...result, content };
 	return {
 		...result,
-		content: toLlmContent(result),
+		content,
 		details: {
 			...(record(result.details) ? result.details : {}),
-			audio: result.content.filter((b) => b.type === "audio"),
+			...(audio.length && { audio }),
+			...(files.length && { files }),
 		},
 	};
 }
@@ -37,7 +73,7 @@ export type Update = (result: {
 export type Confirm = (title: string, message: string) => Promise<boolean>;
 export interface Notice {
 	kind: string;
-	content: string | Exclude<Content, { type: "audio" }>[];
+	content: string | Exclude<Content, { type: "audio" | "file" }>[];
 	details?: unknown;
 }
 export type Deliver = (notice: Notice) => void | Promise<void>;
@@ -94,8 +130,6 @@ export interface NativeTool extends ToolSpec {
 
 /** Bindings belong to the consumer's current invocation, including its permission checks. */
 export interface Program {
-	/** Native file blocks collected by the consumer while the program is running. */
-	files?: { type: "file"; uri: string; mime: string; name?: string }[];
 	ready?(signal: AbortSignal): Promise<void>;
 	notify?(text: string): void | Promise<void>;
 	store?: {

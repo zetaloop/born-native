@@ -4,6 +4,7 @@ import { ProgramCalls, programTools } from "./program.ts";
 import { record, type Settings, shellSelection } from "./settings.ts";
 import type {
 	Confirm,
+	Content,
 	Json,
 	ModelLookup,
 	NativeTool,
@@ -112,10 +113,16 @@ function start(
 					},
 					async call(args, signal, context) {
 						const token = randomUUID();
+						const files: Content[] = [];
 						if (program && !context?.program)
 							throw new Error("DSH PTC needs this host's program bindings");
 						if (context?.program)
-							programs.scopes.set(token, { program: context.program, signal });
+							programs.scopes.set(token, {
+								program: context.program,
+								signal,
+								files,
+								mcp: true,
+							});
 						if (context?.confirm) prompts.set(token, context.confirm);
 						if (context?.update) updates.set(token, context.update);
 						try {
@@ -142,6 +149,7 @@ function start(
 							if (!record(result) || !Array.isArray(result.content))
 								throw new Error(`DSH returned no result for ${tool.name}`);
 							const { written, shared, ...value } = result;
+							if (files.length) value.content = [...result.content, ...files];
 							if (record(value.structuredContent)) {
 								if (written) value.structuredContent.after = args.content;
 								if (record(shared) && record(value.details))

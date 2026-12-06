@@ -11,6 +11,7 @@ import {
 import { presentation } from "./dsh-display.mjs";
 import { applyStore, ProgramTurns, programCatalog } from "./program.ts";
 import { readSettings } from "./settings.ts";
+import { mcpContent } from "./source.ts";
 
 export const name = "born-native-tools";
 
@@ -285,7 +286,7 @@ function attach(ctx, service, config) {
 					});
 				else views.set(args, meta);
 				return {
-					content: result.content,
+					content: mcpContent(result.content),
 					isError,
 					...(result.structuredContent !== undefined && {
 						structuredContent: result.structuredContent,

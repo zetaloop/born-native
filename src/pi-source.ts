@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { ProgramCalls, programTools } from "./program.ts";
 import { record, type Settings, shellSelection } from "./settings.ts";
-import type { NativeTool, Result, Source, Update } from "./source.ts";
+import type { Content, NativeTool, Result, Source, Update } from "./source.ts";
 import { Stdio } from "./stdio.ts";
 
 export function pi(
@@ -51,6 +51,7 @@ export function pi(
 					}),
 					async call(args, signal, context) {
 						const token = randomUUID();
+						const files: Content[] = [];
 						if (t.category === "codemode" && !context?.program)
 							throw new Error(
 								"Pi Code Mode needs this host's program bindings",
@@ -59,6 +60,7 @@ export function pi(
 							programs.scopes.set(token, {
 								program: context.program,
 								signal,
+								files,
 							});
 						if (context?.update) updates.set(token, context.update);
 						try {
@@ -82,6 +84,7 @@ export function pi(
 							if (!record(result) || !Array.isArray(result.content))
 								throw new Error(`Pi returned no result for ${t.name}`);
 							const { writes, ...value } = result;
+							if (files.length) value.content = [...result.content, ...files];
 							if (writes) context?.program?.store?.write(writes);
 							return value as unknown as Result;
 						} finally {

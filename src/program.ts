@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { once } from "node:events";
 import { record } from "./settings.ts";
-import type { Program } from "./source.ts";
+import { type Content, mcpContent, type Program } from "./source.ts";
 import type { Stdio } from "./stdio.ts";
 
 export const programValue = new AsyncLocalStorage<{
@@ -89,7 +89,12 @@ export function programCatalog(tools: Program["tools"]) {
 export class ProgramCalls {
 	readonly scopes = new Map<
 		string,
-		{ program: Program; signal: AbortSignal | undefined }
+		{
+			program: Program;
+			signal: AbortSignal | undefined;
+			files?: Content[];
+			mcp?: boolean;
+		}
 	>();
 	private running = new Map<string, AbortController>();
 	receive(message: Record<string, unknown>, rpc: Stdio) {
@@ -117,7 +122,12 @@ export class ProgramCalls {
 				args,
 				scope.signal ? AbortSignal.any([scope.signal, ctl.signal]) : ctl.signal,
 			);
-			return { content, structuredContent, isError };
+			scope.files?.push(...content.filter((b) => b.type === "file"));
+			return {
+				content: scope.mcp ? mcpContent(content) : content,
+				structuredContent,
+				isError,
+			};
 		};
 		void run()
 			.then(

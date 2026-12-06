@@ -350,18 +350,22 @@ export default {
 									...(tool.outputSchema && {
 										output: result.structuredContent,
 									}),
-									content: [
-										...result.content.map((b) =>
-											b.type !== "text"
+									content: result.content.map((b) =>
+										b.type === "file"
+											? {
+													type: "file",
+													mime: b.mimeType,
+													uri: b.uri,
+													name: b.name,
+												}
+											: b.type !== "text"
 												? {
 														type: "file",
 														mime: b.mimeType,
 														uri: `data:${b.mimeType};base64,${b.data}`,
 													}
 												: b,
-										),
-										...(program?.files.splice(0) ?? []),
-									],
+									),
 									...((result.details || writes) && {
 										metadata: {
 											...result.details,
