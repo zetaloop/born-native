@@ -58,10 +58,19 @@ async function start(
 			}
 		},
 	);
+	const catalogs = new Map<string | undefined, Promise<unknown>>();
 	return {
 		rpc,
 		async list(model?: ConsumerModel) {
-			const available = await rpc.request("tools/list", { model });
+			const key = JSON.stringify(model);
+			let catalog = catalogs.get(key);
+			if (!catalog) {
+				catalog = rpc.request("tools/list", { model }).finally(() => {
+					catalogs.delete(key);
+				});
+				catalogs.set(key, catalog);
+			}
+			const available = await catalog;
 			if (!Array.isArray(available))
 				throw new Error("Invalid OMP tool catalog");
 			return available.map(

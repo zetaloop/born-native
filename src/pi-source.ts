@@ -10,6 +10,7 @@ export function pi(
 	environment = () => process.env,
 ): Source {
 	const workers = new Map<string, Stdio>();
+	const catalogs = new WeakMap<Stdio, Promise<unknown>>();
 	const updates = new Map<string, Update>();
 	const programs = new ProgramCalls();
 	return {
@@ -29,7 +30,15 @@ export function pi(
 				workers.set(cwd, worker);
 			}
 			const rpc = worker;
-			const specs = await rpc.request("tools/list", {});
+			let catalog = catalogs.get(rpc);
+			if (!catalog) {
+				catalog = rpc.request("tools/list", {}).catch((error) => {
+					catalogs.delete(rpc);
+					throw error;
+				});
+				catalogs.set(rpc, catalog);
+			}
+			const specs = await catalog;
 			if (!Array.isArray(specs)) throw new Error("Invalid Pi tool catalog");
 			const shells = shellSelection(
 				choices,
