@@ -9,7 +9,7 @@ import {
 	StdioTransport,
 	toMcpModelContent,
 } from "@earendil-works/pi-mcp";
-import spawn from "cross-spawn";
+import { spawnSync } from "cross-spawn";
 import {
 	type Category,
 	type Settings,
@@ -48,7 +48,7 @@ function shellEnvironment(
 	};
 	if (process.platform === "win32" && !parent.CLAUDE_CODE_GIT_BASH_PATH) {
 		// Claude uses Git for Windows to enable the Bash tool even when it executes zsh.
-		const git = spawn.sync("git", ["var", "GIT_SHELL_PATH"], {
+		const git = spawnSync("git", ["var", "GIT_SHELL_PATH"], {
 			encoding: "utf8",
 			env: parent,
 			windowsHide: true,

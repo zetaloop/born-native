@@ -1,7 +1,6 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { text } from "node:stream/consumers";
-import spawn from "cross-spawn";
+import { spawn } from "cross-spawn";
 import { localEndpoint } from "./endpoint.ts";
 import { record } from "./settings.ts";
 import { Stdio } from "./stdio.ts";
@@ -11,7 +10,7 @@ async function bundledModels(cwd: string, env: NodeJS.ProcessEnv) {
 		cwd,
 		env,
 		windowsHide: true,
-	}) as ChildProcessWithoutNullStreams;
+	});
 	child.stdin.end();
 	const [[code], out, err] = await Promise.all([
 		once(child, "close"),

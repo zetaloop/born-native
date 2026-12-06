@@ -141,6 +141,7 @@ export const programFor = (snapshot, groups, registered, slots) =>
 				let seq = 0;
 				return {
 					tools,
+					sessionId: call.sessionID,
 					async call(name, input, signal) {
 						const target = plan.tools.get(name);
 						const operation = snapshot

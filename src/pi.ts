@@ -184,6 +184,7 @@ function definition(
 				display: "summary",
 				...(tool.category === "codemode" && {
 					program: {
+						sessionId: ctx.sessionManager.getSessionId(),
 						ready: bindings.turns.ready,
 						notify: (text) =>
 							pi.sendMessage({

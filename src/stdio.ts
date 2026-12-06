@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
-import spawn from "cross-spawn";
+import { spawn } from "cross-spawn";
 import { record } from "./settings.ts";
 
 type Message = Record<string, unknown>;
@@ -41,7 +41,7 @@ export class Stdio {
 			...options,
 			stdio: "pipe",
 			windowsHide: true,
-		}) as ChildProcessWithoutNullStreams;
+		});
 		this.output = this.child.stdin;
 		let stderr = "";
 		this.child.stderr.setEncoding("utf8").on("data", (text: string) => {

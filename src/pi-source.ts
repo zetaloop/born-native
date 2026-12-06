@@ -74,6 +74,7 @@ export function pi(
 									observe: !!context?.update,
 									structured: context?.structured,
 									...(context?.program && {
+										sessionId: context.program.sessionId,
 										tools: programTools(context.program.tools),
 										store: await context.program.store?.read(),
 									}),

@@ -130,6 +130,7 @@ export interface NativeTool extends ToolSpec {
 
 /** Bindings belong to the consumer's current invocation, including its permission checks. */
 export interface Program {
+	sessionId?: string;
 	ready?(signal: AbortSignal): Promise<void>;
 	notify?(text: string): void | Promise<void>;
 	store?: {

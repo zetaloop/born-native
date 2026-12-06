@@ -182,6 +182,7 @@ function attach(ctx, service, config) {
 		let seq = 0;
 		return {
 			tools,
+			sessionId: session.id,
 			ready: turns.ready,
 			notify: (text) =>
 				exec.agent.inject(

@@ -186,6 +186,7 @@ async function request({ id, method, params }) {
 			);
 			ctx.modelRegistry = await models;
 			ctx.sessionManager = {
+				getSessionId: () => params.sessionId,
 				getBranch: () => [
 					{
 						type: "custom",

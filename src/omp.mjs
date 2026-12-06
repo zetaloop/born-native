@@ -134,6 +134,7 @@ export default async function bornNative(omp) {
 		}
 		return {
 			tools,
+			sessionId: ctx.sessionManager.getSessionId(),
 			ready: turns.ready,
 			notify: (text) =>
 				omp.sendMessage({
