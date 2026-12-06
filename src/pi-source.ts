@@ -15,7 +15,7 @@ export function pi(
 	return {
 		async tools(cwd, choices, model) {
 			let worker = workers.get(cwd);
-			if (!worker) {
+			if (!worker || worker.disconnected) {
 				worker = new Stdio(
 					"node",
 					[fileURLToPath(new URL("../src/pi-worker.mjs", import.meta.url))],
@@ -40,6 +40,7 @@ export function pi(
 			return shells.select(specs).map(
 				(t): NativeTool => ({
 					...t,
+					disconnected: () => rpc.disconnected,
 					...(t.category === "codemode" && {
 						async describe(tools, direct) {
 							return (await rpc.request("tools/describe", {

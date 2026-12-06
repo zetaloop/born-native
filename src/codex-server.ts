@@ -41,6 +41,7 @@ export function codexServer(cwd: string, env: NodeJS.ProcessEnv) {
 		threads = new Map<string, Channel>();
 	let server: ReturnType<typeof connect> | undefined;
 	let models: ReturnType<typeof bundledModels> | undefined;
+	let current: Stdio | undefined;
 	async function connect() {
 		let closing = false;
 		const endpoint = await localEndpoint((path, ...args) => {
@@ -69,9 +70,18 @@ export function codexServer(cwd: string, env: NodeJS.ProcessEnv) {
 					});
 			},
 			(error) => {
-				if (!closing) for (const c of channels.values()) c.fail(error);
+				if (!closing && current === rpc) {
+					for (const c of channels.values()) c.fail(error);
+					server = undefined;
+					current = undefined;
+					models = undefined;
+					channels.clear();
+					threads.clear();
+					endpoint.close();
+				}
 			},
 		);
+		current = rpc;
 		try {
 			await rpc.request("initialize", {
 				clientInfo: { name: "born-native", version: "0.1.0" },
@@ -83,6 +93,7 @@ export function codexServer(cwd: string, env: NodeJS.ProcessEnv) {
 				url: endpoint.url,
 				async close() {
 					closing = true;
+					if (current === rpc) current = undefined;
 					try {
 						await rpc.close();
 					} finally {
@@ -121,6 +132,7 @@ export function codexServer(cwd: string, env: NodeJS.ProcessEnv) {
 					threads.set(id, channel);
 				},
 				async close() {
+					if (channels.get(mode) !== channel) return;
 					channels.delete(mode);
 					if (threadId) threads.delete(threadId);
 					if (!channels.size) {

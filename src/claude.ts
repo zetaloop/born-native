@@ -80,6 +80,10 @@ async function connect(
 		version: "0.1.0",
 		requestTimeoutMs: 0,
 	});
+	let closed = false;
+	client.onClose(() => {
+		closed = true;
+	});
 	try {
 		await client.connect(transport);
 		const listed = await client.listTools();
@@ -90,6 +94,7 @@ async function connect(
 			if (!category) return [];
 			return [
 				{
+					disconnected: () => closed,
 					name: tool.name,
 					category,
 					description: tool.description ?? tool.name,
@@ -131,7 +136,7 @@ async function connect(
 				},
 			];
 		});
-		return { tools, close: () => client.close() };
+		return { tools, disconnected: () => closed, close: () => client.close() };
 	} catch (error) {
 		await client.close();
 		const diagnostic = transport.stderr
@@ -150,15 +155,23 @@ export function claude(
 	settings: Settings,
 	environment = () => process.env,
 ): Source {
-	const connections = new Map<Shell | undefined, ReturnType<typeof connect>>();
-	function connection(cwd: string, shell?: Shell) {
-		let promise = connections.get(shell);
+	const connections = new Map<string, ReturnType<typeof connect>>();
+	async function connection(cwd: string, shell?: Shell) {
+		const key = JSON.stringify([cwd, shell]);
+		let promise = connections.get(key);
+		if (
+			promise &&
+			(await promise).disconnected() &&
+			connections.get(key) === promise
+		)
+			connections.delete(key);
+		promise = connections.get(key);
 		if (!promise) {
 			promise = connect(cwd, shell, environment()).catch((error) => {
-				connections.delete(shell);
+				if (connections.get(key) === promise) connections.delete(key);
 				throw error;
 			});
-			connections.set(shell, promise);
+			connections.set(key, promise);
 		}
 		return promise;
 	}

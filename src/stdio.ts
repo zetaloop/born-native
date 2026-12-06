@@ -20,6 +20,15 @@ export class Stdio {
 	private output: Writable;
 	private connected?: Promise<void>;
 
+	get disconnected() {
+		return (
+			!!this.failure ||
+			this.child.exitCode !== null ||
+			this.child.signalCode !== null ||
+			this.output.destroyed
+		);
+	}
+
 	constructor(
 		command: string,
 		args: string[],
@@ -46,6 +55,13 @@ export class Stdio {
 			onClose?.(error);
 		};
 		this.child.on("error", fail);
+		this.child.once("exit", (code, signal) =>
+			fail(
+				new Error(
+					`${command} exited (${signal ?? code})${stderr.trim() ? `\n${stderr.trim()}` : ""}`,
+				),
+			),
+		);
 		this.child.stdin.on("error", fail);
 		this.closed = new Promise((resolve) =>
 			this.child.once("close", (code, signal) => {
@@ -58,25 +74,34 @@ export class Stdio {
 			}),
 		);
 		const listen = (input: Readable) =>
-			createInterface({ input }).on("line", (line) => {
-				try {
-					const message: unknown = JSON.parse(line);
-					if (!record(message)) throw new Error(`Invalid ${command} message`);
-					const request =
-						typeof message.id === "number" && !message.method
-							? this.pending.get(message.id)
-							: undefined;
-					if (request) {
-						this.pending.delete(Number(message.id));
-						if (record(message.error))
-							request.reject(new Error(String(message.error.message)));
-						else request.resolve(message.result);
-					} else receive?.(message);
-				} catch (error) {
-					fail(error instanceof Error ? error : new Error(String(error)));
-					this.output.end();
-				}
-			});
+			// A launcher can survive its worker. EOF already ends the reply channel.
+			createInterface({ input })
+				.on("line", (line) => {
+					try {
+						const message: unknown = JSON.parse(line);
+						if (!record(message)) throw new Error(`Invalid ${command} message`);
+						const request =
+							typeof message.id === "number" && !message.method
+								? this.pending.get(message.id)
+								: undefined;
+						if (request) {
+							this.pending.delete(Number(message.id));
+							if (record(message.error))
+								request.reject(new Error(String(message.error.message)));
+							else request.resolve(message.result);
+						} else receive?.(message);
+					} catch (error) {
+						fail(error instanceof Error ? error : new Error(String(error)));
+						this.output.end();
+					}
+				})
+				.once("close", () =>
+					fail(
+						new Error(
+							`${command} closed its tool connection${stderr.trim() ? `\n${stderr.trim()}` : ""}`,
+						),
+					),
+				);
 		if (peer) {
 			this.child.stdout.resume();
 			this.connected = Promise.race([

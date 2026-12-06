@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempDisposable, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CodexHandles } from "./codex-handles.ts";
 import { commandOutput } from "./codex-output.ts";
 import type { codexProgram } from "./codex-program.ts";
 import { searchRoute } from "./codex-search.ts";
@@ -58,6 +59,7 @@ async function start(
 	mode: "tools" | "search" | "program",
 	env: NodeJS.ProcessEnv,
 	server: ReturnType<typeof codexServer>,
+	handles: ReturnType<CodexHandles["session"]>,
 ) {
 	let active: Invocation | undefined;
 	let threadId: string;
@@ -133,6 +135,7 @@ async function start(
 					return [
 						{
 							name,
+							disconnected,
 							category: toolCategories[name],
 							description,
 							parameters: custom
@@ -168,11 +171,18 @@ async function start(
 									return program.call(name, args, signal, context?.program);
 								}
 								const input =
-									name === "exec_command" &&
-									settings.shell &&
-									args.shell === undefined
-										? { ...args, shell: settings.shell }
-										: args;
+									name === "write_stdin"
+										? {
+												...args,
+												session_id: Number(
+													handles.resolve(String(args.session_id)),
+												),
+											}
+										: name === "exec_command" &&
+												settings.shell &&
+												args.shell === undefined
+											? { ...args, shell: settings.shell }
+											: args;
 								const result = enqueue(
 									custom
 										? { type: "custom_tool_call", name, input: args.input }
@@ -315,9 +325,20 @@ async function start(
 				const status = commandOutput(output);
 				active.failed =
 					!status || (status.exitCode !== undefined && status.exitCode !== 0);
-				if (status?.sessionId && active.process)
+				if (status?.sessionId && active.process) {
 					processes.set(status.sessionId, active.process);
-				else if (status?.exitCode !== undefined && active.sessionId)
+					const id = handles.publish(status.sessionId);
+					if (id !== status.sessionId && active.result)
+						active.result.content = [
+							{
+								type: "text",
+								text: output.replace(
+									`Process running with session ID ${status.sessionId}`,
+									`Process running with session ID ${id}`,
+								),
+							},
+						];
+				} else if (status?.exitCode !== undefined && active.sessionId)
 					processes.delete(active.sessionId);
 			}
 		}
@@ -454,10 +475,18 @@ async function start(
 			record(params.arguments) &&
 			Object.hasOwn(params.arguments, "value")
 		) {
+			let value = params.arguments.value;
+			if (
+				record(value) &&
+				typeof value.session_id === "number" &&
+				active.process
+			) {
+				const originalId = String(value.session_id);
+				processes.set(originalId, active.process);
+				value = { ...value, session_id: Number(handles.publish(originalId)) };
+			}
 			active.result = {
-				content: [
-					{ type: "text", text: JSON.stringify(params.arguments.value) },
-				],
+				content: [{ type: "text", text: JSON.stringify(value) }],
 			};
 			active.captured = true;
 			active.failed = false;
@@ -571,6 +600,12 @@ async function start(
 		fail: (e) => active?.done.reject(e),
 	});
 	const { rpc } = channel;
+	function disconnected() {
+		return (
+			closed ||
+			(mode === "program" ? !!program?.disconnected() : rpc.disconnected)
+		);
+	}
 	let attached = true;
 	async function detach() {
 		if (attached) {
@@ -601,6 +636,7 @@ async function start(
 				rpc,
 				cwd,
 				env,
+				handles,
 			);
 		const sourceModel = route?.model;
 		const model =
@@ -672,7 +708,7 @@ async function start(
 		channel.bind(threadId);
 		await turn();
 		if (mode === "program") await detach();
-		return { tools: declarations, close };
+		return { tools: declarations, disconnected, close };
 	} catch (error) {
 		await close();
 		throw error;
@@ -685,6 +721,7 @@ export function codex(
 ): Source {
 	const sessions = new Map<string, ReturnType<typeof start>>();
 	const servers = new Map<string, ReturnType<typeof codexServer>>();
+	const handles = new Map<string, CodexHandles>();
 	return {
 		async tools(cwd, choices) {
 			const groups = Map.groupBy(choices, ({ category }) =>
@@ -699,6 +736,15 @@ export function codex(
 					Array.from(groups, async ([mode, selection]) => {
 						const key = JSON.stringify([cwd, mode]);
 						let session = sessions.get(key);
+						if (
+							session &&
+							(await session).disconnected() &&
+							sessions.get(key) === session
+						) {
+							sessions.delete(key);
+							void session.then((s) => s.close()).catch(() => {});
+						}
+						session = sessions.get(key);
 						if (!session) {
 							const env = environment();
 							let server = servers.get(cwd);
@@ -706,12 +752,22 @@ export function codex(
 								server = codexServer(cwd, env);
 								servers.set(cwd, server);
 							}
-							session = start(cwd, settings, mode, env, server).catch(
-								(error) => {
-									sessions.delete(key);
-									throw error;
-								},
-							);
+							let ids = handles.get(key);
+							if (!ids) {
+								ids = new CodexHandles();
+								handles.set(key, ids);
+							}
+							session = start(
+								cwd,
+								settings,
+								mode,
+								env,
+								server,
+								ids.session(),
+							).catch((error) => {
+								sessions.delete(key);
+								throw error;
+							});
 							sessions.set(key, session);
 						}
 						return (await session).tools.filter((t) =>
@@ -729,6 +785,7 @@ export function codex(
 			);
 			sessions.clear();
 			servers.clear();
+			handles.clear();
 		},
 	};
 }

@@ -13,7 +13,11 @@ import type {
 } from "./source.ts";
 import { paired } from "./stdio.ts";
 
-async function start(cwd: string, env: NodeJS.ProcessEnv, deliver?: Deliver) {
+async function start(
+	cwd: string,
+	env: NodeJS.ProcessEnv,
+	deliver: Deliver | undefined,
+) {
 	const updates = new Map<string, Update>(),
 		confirmations = new Map<string, Confirm>();
 	const worker = fileURLToPath(
@@ -63,6 +67,7 @@ async function start(cwd: string, env: NodeJS.ProcessEnv, deliver?: Deliver) {
 			return available.map(
 				(t): NativeTool => ({
 					...t,
+					disconnected: () => rpc.disconnected,
 					async call(args, signal, context) {
 						const token = randomUUID();
 						if (context?.update) updates.set(token, context.update);
@@ -121,6 +126,15 @@ export function omp(
 	return {
 		async tools(cwd, choices, lookup) {
 			let worker = sessions.get(cwd);
+			if (
+				worker &&
+				(await worker).rpc.disconnected &&
+				sessions.get(cwd) === worker
+			) {
+				sessions.delete(cwd);
+				void worker.then((w) => w.rpc.close()).catch(() => {});
+			}
+			worker = sessions.get(cwd);
 			if (!worker) {
 				worker = start(cwd, environment(), deliver);
 				sessions.set(cwd, worker);

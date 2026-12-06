@@ -64,6 +64,7 @@ export interface ProgramTool extends ToolSpec {
 	exposure?: string;
 }
 export interface NativeTool extends ToolSpec {
+	disconnected?(): boolean;
 	category: Category;
 	bindings?: "snapshot" | "live";
 	describe?(

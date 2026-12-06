@@ -82,6 +82,7 @@ function start(
 			)
 			.map(
 				(tool): NativeTool => ({
+					disconnected: () => rpc.disconnected,
 					name: tool.name,
 					description: tool.description,
 					parameters: tool.parameters,
@@ -160,6 +161,7 @@ function start(
 	}
 	return {
 		list,
+		disconnected: () => rpc.disconnected,
 		close: () => {
 			programs.close();
 			return rpc.close();
@@ -179,9 +181,10 @@ export function dsh(
 				shells.requested.has(s),
 			);
 			const program = choices.some((c) => c.category === "codemode");
-			const key = program ? "ptc" : profiles.join(" ");
+			const key = JSON.stringify([cwd, program, profiles]);
 			let session = sessions.get(key);
-			if (!session) {
+			if (!session || session.disconnected()) {
+				if (session) void session.close().catch(() => {});
 				session = start(cwd, profiles, permissionMode, environment(), program);
 				sessions.set(key, session);
 			}

@@ -4,6 +4,7 @@ import { dsh } from "./dsh.ts";
 import { omp } from "./omp-source.ts";
 import { pi } from "./pi-source.ts";
 import { programValue } from "./program.ts";
+import { reconnect } from "./reconnect.ts";
 import {
 	type Category,
 	type Choice,
@@ -34,11 +35,11 @@ export function createSources(
 	} = {},
 ) {
 	return {
-		codex: codex(settings, environment),
-		claude: claude(settings, environment),
-		dsh: dsh(settings, permissionMode, environment),
-		pi: pi(settings, environment),
-		omp: omp(settings, environment, deliver),
+		codex: reconnect(codex(settings, environment)),
+		claude: reconnect(claude(settings, environment)),
+		dsh: reconnect(dsh(settings, permissionMode, environment)),
+		pi: reconnect(pi(settings, environment)),
+		omp: reconnect(omp(settings, environment, deliver)),
 	};
 }
 

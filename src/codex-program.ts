@@ -9,6 +9,7 @@ import {
 	type ToolCall,
 	ToolKind,
 } from "../dist/codex.code_mode.v1_pb.js";
+import type { CodexHandles } from "./codex-handles.ts";
 import { codeHost, GrpcError } from "./codex-host.ts";
 import { programValue } from "./program.ts";
 import { record } from "./settings.ts";
@@ -153,6 +154,7 @@ export async function codexProgram(
 	server: Stdio,
 	cwd: string,
 	env: NodeJS.ProcessEnv,
+	handles: ReturnType<CodexHandles["session"]>,
 ) {
 	const config = await server.request("config/read", { cwd });
 	const settings =
@@ -401,7 +403,7 @@ export async function codexProgram(
 					throw new Error("wait expects a string cell_id");
 				const params = {
 					sessionId,
-					cellId: args.cell_id,
+					cellId: handles.resolve(args.cell_id),
 					...(args.max_tokens != null && {
 						maxOutputTokens: count(args.max_tokens, "max_tokens"),
 					}),
@@ -440,20 +442,24 @@ export async function codexProgram(
 				program.files.push(...collected.splice(0));
 			if (outcome.outcome.case !== "yielded") files.delete(outcome.cellId);
 			return result(
-				outcome,
+				outcome.outcome.case === "yielded"
+					? { ...outcome, cellId: handles.publish(outcome.cellId) }
+					: outcome,
 				(performance.now() - start) / 1000,
 				settings.experimental_show_cell_overhead === true,
 			);
 		}
 		return {
+			disconnected: () => life.signal.aborted,
 			call,
 			catalog: (tools: readonly ProgramTool[]) =>
 				tools.map((t) => definition(t).description).join("\n\n"),
 			async close() {
+				const lost = life.signal.aborted;
 				closed = true;
 				fail(new Error("Codex Code Mode session closed"));
 				try {
-					await host.unary(rpc.closeSession, { sessionId });
+					if (!lost) await host.unary(rpc.closeSession, { sessionId });
 				} finally {
 					await host.close();
 					await Promise.all([lease, calls]);
