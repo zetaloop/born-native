@@ -10,7 +10,7 @@ import {
 } from "./catalog.ts";
 import {
 	currentBinding,
-	currentProgram,
+	currentRequest,
 	programFor,
 	readStore,
 	requestPrograms,
@@ -43,7 +43,12 @@ const failed = (error) =>
 		error,
 	});
 const sameForm = (a, b) =>
-	a.grammar === b.grammar && isDeepStrictEqual(a.parameters, b.parameters);
+	a.name === b.name &&
+	a.source === b.source &&
+	a.nativeName === b.nativeName &&
+	a.grammar === b.grammar &&
+	isDeepStrictEqual(a.parameters, b.parameters) &&
+	isDeepStrictEqual(a.outputSchema, b.outputSchema);
 
 export default {
 	id,
@@ -53,37 +58,101 @@ export default {
 			const providers = Object.keys(settings.providers ?? {});
 			if (!providers.length) return;
 			const cwd = host.location.directory;
-			const plans = new Map(),
-				slots = new Map(),
+			const slots = new Map(),
 				sessions = new Map();
-			const templates = createSources(settings);
-			try {
-				for (const provider of providers) {
-					const groups = yield* Effect.promise(() =>
-						catalogs(settings, provider, templates, cwd),
-					);
-					plans.set(provider, groups);
-					for (const group of groups)
-						for (const tool of group.tools) {
-							const forms = [tool];
-							for (const f of tool.forms ?? [])
-								if (!forms.some((t) => sameForm(t, f)))
-									forms.push({ ...tool, ...f, grammar: f.grammar });
-							for (const t of forms) {
-								const key = `born_native_${slots.size}_${t.name}`;
-								slots.set(key, { provider, tool: t });
+			const refreshed = new WeakMap();
+			const programScopes = yield* requestPrograms(
+				host,
+				Effect.fnUntraced(function* (input, context) {
+					const { providerID: provider, id } = input.model.ref;
+					if (!input.tools || !providers.includes(provider)) return;
+					const state = session(input.session.id);
+					let entry = state.tools.get(provider);
+					if (entry?.model !== id || entry.groups.some((g) => g.error)) {
+						const groups = yield* Effect.promise(() =>
+							catalogs(settings, provider, state.sources, cwd, () => ({
+								provider,
+								id,
+								input: input.model.capabilities.input,
+							})),
+						);
+						const keys = new Map();
+						let changed = false;
+						for (const group of groups)
+							for (const t of group.tools) {
+								let key = [...slots].find(
+									([, s]) => s.provider === provider && sameForm(s.tool, t),
+								)?.[0];
+								if (!key) {
+									key = `born_native_${slots.size}_${t.name}`;
+									const {
+										source,
+										nativeName,
+										name,
+										category,
+										description,
+										parameters,
+										outputSchema,
+										grammar,
+									} = t;
+									slots.set(key, {
+										provider,
+										tool: {
+											source,
+											nativeName,
+											name,
+											category,
+											description,
+											parameters,
+											outputSchema,
+											grammar,
+										},
+									});
+									changed = true;
+								}
+								keys.set(t, key);
+							}
+						if (changed) yield* host.tool.reload();
+						entry = { model: id, groups, keys };
+						state.tools.set(provider, entry);
+					}
+					let snapshot = input.tools;
+					const cached = refreshed.get(snapshot);
+					if (cached?.revision === slots.size) snapshot = cached.snapshot;
+					else if (
+						[...entry.keys.values()].some(
+							(key) => !snapshot.definitions.some((d) => d.name === key),
+						)
+					) {
+						const current = yield* context.select(input.session.id);
+						if (current.agent.id === input.agent) {
+							// Only the new registrations come from the refreshed policy snapshot.
+							const known = new Set(snapshot.definitions.map((d) => d.name));
+							const extra = current.tools.definitions.filter(
+								(d) => slots.has(d.name) && !known.has(d.name),
+							);
+							if (extra.length) {
+								const before = snapshot;
+								const ids = new Set(extra.map((d) => d.name));
+								snapshot = {
+									...before,
+									definitions: [...before.definitions, ...extra],
+									execute: (call) => {
+										const name =
+											call.definitions?.get(call.call.name)?.name ??
+											call.call.name;
+										return (ids.has(name) ? current.tools : before).execute(
+											call,
+										);
+									},
+								};
 							}
 						}
-				}
-			} finally {
-				yield* Effect.promise(() => close(templates));
-			}
-
-			const programScopes = [...slots.values()].some(
-				({ tool }) => tool.category === "codemode",
-			)
-				? yield* requestPrograms(host)
-				: undefined;
+						refreshed.set(input.tools, { revision: slots.size, snapshot });
+					}
+					return { snapshot, entry };
+				}),
+			);
 			const run = Effect.runPromiseWith(yield* Effect.context());
 			function session(sid) {
 				let state = sessions.get(sid);
@@ -94,7 +163,6 @@ export default {
 								run(deliver(sid, state, kind, content)),
 						}),
 						tools: new Map(),
-						history: [],
 						warnings: new Set(),
 						turns: new ProgramTurns(),
 						interrupted: false,
@@ -166,7 +234,7 @@ export default {
 			yield* host.tool.transform((editor) => {
 				original = new Map(editor.list().map((t) => [t.id, t]));
 				backing.clear();
-				for (const [key, { provider, tool }] of slots) {
+				for (const [key, { tool }] of slots) {
 					if (editor.get(key))
 						throw new Error(`OpenCode tool ${key} is already registered`);
 					const action = `born_native_${tool.source}_${tool.nativeName.replaceAll(".", "_")}`;
@@ -202,9 +270,10 @@ export default {
 									});
 								yield* access({ input: args });
 								const run = Effect.runPromiseWith(yield* Effect.context());
+								const request = yield* currentRequest;
 								const program =
 									tool.category === "codemode"
-										? (yield* currentProgram)?.bind(call, run)
+										? request?.program?.bind(call, run)
 										: undefined;
 								let writes;
 								if (program) {
@@ -225,20 +294,14 @@ export default {
 										},
 									};
 								}
-								const group = state.tools
-									.get(provider)
-									?.groups.find((g) => g.category === tool.category);
 								const pinned = yield* currentBinding;
 								const target =
 									pinned?.key === key
 										? pinned.tool
-										: group?.tools.find(
-												(t) => t.name === tool.name && t.source === tool.source,
-											);
+										: request?.targets?.get(key);
 								if (!target)
 									return yield* failed(
-										group?.error ??
-											`${tool.source}/${tool.name} is unavailable`,
+										`${tool.source}/${tool.name} is unavailable`,
 									);
 								const task = Effect.tryPromise({
 									try: (signal) =>
@@ -246,8 +309,8 @@ export default {
 											display: "summary",
 											structured: !!tool.outputSchema,
 											...(program && { program }),
-											searchHistory: () => state.history,
-											userText: () => state.history.at(-1)?.text,
+											searchHistory: () => request?.history ?? [],
+											userText: () => request?.history?.at(-1)?.text,
 											confirm: async (title, message) => {
 												await Effect.runPromise(
 													access({ title, message, input: args }),
@@ -323,33 +386,13 @@ export default {
 						offered.set(key, event.tools[key]);
 						delete event.tools[key];
 					}
-					const provider = event.model.providerID;
 					sessions.get(event.sessionID)?.turns.set(true);
-					if (!plans.has(provider)) return;
+					const scope = programScopes.get(event.messages);
+					if (!scope) return;
 					const state = session(event.sessionID);
 					state.turns.set(true);
-					state.history = searchHistory(event.messages);
-					let entry = state.tools.get(provider);
-					if (entry?.model !== event.model.id) {
-						const run = Effect.runPromiseWith(yield* Effect.context());
-						const groups = yield* Effect.promise(() =>
-							catalogs(settings, provider, state.sources, cwd, async () => {
-								const { data } = await run(host.model.list());
-								const info = data.find(
-									(m) => m.providerID === provider && m.id === event.model.id,
-								);
-								return (
-									info && {
-										id: info.id,
-										provider,
-										input: info.capabilities.input,
-									}
-								);
-							}),
-						);
-						entry = { model: event.model.id, groups };
-						state.tools.set(provider, entry);
-					}
+					scope.history = searchHistory(event.messages);
+					const { entry } = scope;
 					const groups = entry.groups;
 					const plugins = (yield* host.plugin.list()).data;
 					const pos = plugins.findIndex((p) => p.id === id);
@@ -370,19 +413,8 @@ export default {
 						if (!registered.has(name)) registered.set(name, undefined);
 					if (enabled.has("execute")) registered.set("execute", "codemode");
 					const keys = new Map();
-					for (const { tools } of groups)
-						for (const t of tools) {
-							const slot = [...slots].find(
-								([key, s]) =>
-									s.provider === provider &&
-									offered.has(key) &&
-									s.tool.name === t.name &&
-									s.tool.source === t.source &&
-									sameForm(s.tool, t),
-							);
-							if (slot) keys.set(t, slot[0]);
-						}
-					const scope = programScopes?.get(event.messages);
+					for (const [tool, key] of entry.keys)
+						if (offered.has(key)) keys.set(tool, key);
 					const admitted = groups.map((g) => ({
 						...g,
 						error:
@@ -397,6 +429,9 @@ export default {
 								: undefined),
 					}));
 					const plan = loadout(admitted, registered, enabled);
+					scope.targets = new Map(
+						[...plan.tools.values()].map((t) => [keys.get(t), t]),
+					);
 					const linked = linkedTools(plan.tools);
 					const controls = [...linked.values()].filter(
 						(t) => t.category === "codemode",

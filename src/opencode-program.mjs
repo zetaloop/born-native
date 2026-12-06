@@ -27,8 +27,8 @@ export const readStore = (sessionID) =>
 					applyStore(state, p.state.metadata[storeKey]);
 		return Object.fromEntries(state);
 	});
-export const currentProgram = Context.Reference(
-	"@zetaloop/born-native/Program",
+export const currentRequest = Context.Reference(
+	"@zetaloop/born-native/Request",
 	{ defaultValue: () => undefined },
 );
 export const currentBinding = Context.Reference(
@@ -36,37 +36,37 @@ export const currentBinding = Context.Reference(
 	{ defaultValue: () => undefined },
 );
 // Session hooks expose copied declarations. Pair them with the executor of that exact request.
-export const requestPrograms = (host) =>
+export const requestPrograms = (host, discover) =>
 	Effect.gen(function* () {
 		const scopes = new WeakMap(),
 			installed = new Map();
 		yield* host.session.hook("experimental.model.resolve", () =>
 			Effect.gen(function* () {
-				const { request } = yield* sessions;
+				const context = yield* sessions;
+				const { request } = context;
 				if (installed.has(request)) return;
 				const originals = [];
 				installed.set(request, originals);
 				for (const name of ["primary", "compaction", "generate"]) {
 					const original = request[name];
-					const wrap = (input) => {
-						const scope = { snapshot: input.tools };
+					const wrap = Effect.fnUntraced(function* (input) {
+						const scope = yield* discover(input, context);
+						if (!scope) return yield* original(input);
 						scopes.set(input.messages, scope);
-						return original(input).pipe(
-							Effect.map((prepared) =>
-								scope.program
-									? {
-											...prepared,
-											executeTool: (args) =>
-												Effect.provideService(
-													prepared.executeTool(args),
-													currentProgram,
-													scope.program,
-												),
-										}
-									: prepared,
-							),
-						);
-					};
+						const prepared = yield* original({
+							...input,
+							tools: scope.snapshot,
+						});
+						return {
+							...prepared,
+							executeTool: (args) =>
+								Effect.provideService(
+									prepared.executeTool(args),
+									currentRequest,
+									scope,
+								),
+						};
+					});
 					originals.push([name, original, wrap]);
 					request[name] = wrap;
 				}

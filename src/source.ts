@@ -65,7 +65,6 @@ export interface ProgramTool extends ToolSpec {
 }
 export interface NativeTool extends ToolSpec {
 	category: Category;
-	forms?: Pick<ToolSpec, "parameters" | "grammar">[];
 	bindings?: "snapshot" | "live";
 	describe?(
 		tools: readonly ProgramTool[],

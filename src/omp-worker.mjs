@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { validateAgentToolArguments } from "@oh-my-pi/pi-agent-core";
 import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema/wire";
 import { classifyModel } from "@oh-my-pi/pi-catalog/identity";
-import { EDIT_MODES } from "@oh-my-pi/pi-coding-agent/edit/settings";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import { serve } from "./worker.mjs";
 
@@ -140,12 +139,6 @@ async function open(sdk, send) {
 									category: categories.get(name),
 									description: t.description,
 									...form(t),
-									...(!model &&
-										name === "edit" && {
-											forms: EDIT_MODES.map((mode) =>
-												form(new sdk.EditTool(base, mode)),
-											),
-										}),
 									...(t.promptGuidelines && {
 										promptGuidelines: t.promptGuidelines,
 									}),
