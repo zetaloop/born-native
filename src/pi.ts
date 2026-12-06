@@ -7,16 +7,19 @@ import {
 	type ExtensionToolContext,
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { discover, type SelectedTool, searchHistory } from "./catalog.ts";
+import {
+	catalogs,
+	loadout,
+	type SelectedTool,
+	searchHistory,
+} from "./catalog.ts";
 import { branchStore, ProgramTurns, programCatalog } from "./program.ts";
 import { toolRenderers } from "./render.ts";
 import {
 	type Category,
-	type Choice,
 	readSettings,
 	record,
 	type Settings,
-	selections,
 } from "./settings.ts";
 import {
 	type Deliver,
@@ -33,7 +36,11 @@ const builtins: Record<Category, readonly string[]> = {
 	search: [],
 	codemode: ["codemode"],
 };
-const managedBuiltins = new Set(Object.values(builtins).flat());
+const categoriesByName = new Map(
+	Object.entries(builtins).flatMap(([category, names]) =>
+		names.map((n) => [n, category as Category] as const),
+	),
+);
 
 // Pi's nested runner resolves by name even through an older tool context.
 // Scope only that lookup; arguments, permissions and events still go through the runner.
@@ -338,7 +345,6 @@ export function registerSources(
 		const { session, configured } = host;
 		const current = ++revision;
 		clearLoading?.();
-		const plan = selections(settings, model?.provider);
 		const pending = new Set<string>();
 		if (ctx.hasUI) {
 			let animation: NodeJS.Timeout | undefined;
@@ -365,31 +371,14 @@ export function registerSources(
 				clearLoading = undefined;
 			};
 		}
-		const catalogs = await Promise.all(
-			Array.from(plan, async ([category, choices]) => {
-				const groups = Map.groupBy(
-					choices.filter((c) => c.source !== "builtin"),
-					(c) => c.source,
-				);
-				const results = await Promise.allSettled(
-					Array.from(groups, async ([source, group]) => {
-						const label = `${source}/${category}`;
-						pending.add(label);
-						try {
-							return await discover(
-								source,
-								Object.hasOwn(sources, source) ? sources[source] : undefined,
-								ctx.cwd,
-								group,
-								() => model,
-							);
-						} finally {
-							pending.delete(label);
-						}
-					}),
-				);
-				return { category, choices, results };
-			}),
+		const groups = await catalogs(
+			settings,
+			model?.provider,
+			sources,
+			ctx.cwd,
+			() => model,
+			undefined,
+			pending,
 		);
 		if (current !== revision) return;
 		clearLoading?.();
@@ -404,79 +393,38 @@ export function registerSources(
 			owned.clear();
 		}
 		const info = new Map(pi.getAllTools().map((tool) => [tool.name, tool]));
-		const isBuiltin = (name: string) =>
-			info.get(name)?.sourceInfo.source === "builtin";
+		const registered = new Map<string, Category | undefined>();
 		for (const [name, tool] of info) {
-			if (tool.sourceInfo.source !== "builtin" || !managedBuiltins.has(name))
-				continue;
+			const category =
+				tool.sourceInfo.source === "builtin"
+					? categoriesByName.get(name)
+					: undefined;
+			registered.set(name, category);
+			if (!category) continue;
 			if (configured(name)) baseline.add(name);
 			else baseline.delete(name);
 		}
-		const selected = new Map<string, { source: string; tool: SelectedTool }>();
-		const errors: string[] = [];
+		const {
+			tools: selected,
+			active,
+			errors,
+		} = loadout(groups, registered, baseline);
 		function reject(category: Category, message: string) {
-			plan.delete(category);
 			errors.push(message);
-		}
-		const keepBuiltin = (choices: Choice[], name: string) =>
-			choices.some(
-				(c) =>
-					c.source === "builtin" &&
-					(c.name === name || (!c.name && baseline.has(name))),
-			);
-		for (const { category, choices, results } of catalogs) {
-			for (const { source, name } of choices) {
-				if (
-					source === "builtin" &&
-					name &&
-					(!builtins[category].includes(name) || !isBuiltin(name))
-				)
-					reject(
-						category,
-						`Pi offers no built-in ${category} tool named ${name}`,
-					);
-			}
-			for (const result of results) {
-				if (result.status === "rejected") {
-					reject(category, String(result.reason));
-					continue;
+			for (const [name, t] of selected)
+				if (t.category === category) {
+					selected.delete(name);
+					active.delete(name);
 				}
-				const { source } = result.value;
-				for (const tool of result.value.selected) {
-					const owner = info.get(tool.name)?.sourceInfo.path;
-					const other = selected.get(tool.name);
-					const replacesBuiltin =
-						isBuiltin(tool.name) &&
-						builtins[category].includes(tool.name) &&
-						!keepBuiltin(choices, tool.name);
-					if (owner && !replacesBuiltin)
-						reject(
-							category,
-							`${source}/${tool.name}: Pi tool name already registered by ${owner}`,
-						);
-					else if (other) {
-						plan.delete(other.tool.category);
-						reject(
-							category,
-							`Tool name ${tool.name} is selected from both ${other.source} and ${source}`,
-						);
-					} else selected.set(tool.name, { source, tool });
+			for (const [name, owner] of registered)
+				if (owner === category) {
+					if (baseline.has(name)) active.add(name);
+					else active.delete(name);
 				}
-			}
-		}
-		function hostActive(name: string) {
-			if (isBuiltin(name)) {
-				for (const [category, choices] of plan) {
-					if (builtins[category].includes(name))
-						return keepBuiltin(choices, name);
-				}
-			}
-			return baseline.has(name);
 		}
 		if (
-			hostActive("codemode") ||
-			(plan.has("codemode") &&
-				[...selected.values()].some((t) => t.tool.category === "codemode"))
+			active.has("codemode") ||
+			[...selected.values()].some((t) => t.category === "codemode")
 		) {
 			const scriptName = (name: string) =>
 				name.replace(/^[^A-Za-z_$]|[^A-Za-z0-9_$]/gu, "_");
@@ -485,17 +433,17 @@ export function registerSources(
 				if (
 					exposure === "deferred" ||
 					exposure === "codemode" ||
-					(exposure === "direct" && hostActive(name))
+					(exposure === "direct" && active.has(name))
 				)
 					names.set(scriptName(name), name);
 			}
-			for (const [name, { tool }] of selected) {
-				if (!plan.has(tool.category)) continue;
+			for (const [name, tool] of selected) {
 				const key = scriptName(name);
 				const other = names.get(key);
 				if (other && other !== name) {
 					const previous = selected.get(other);
-					if (previous) plan.delete(previous.tool.category);
+					if (previous && previous.category !== tool.category)
+						reject(previous.category, `Code Mode name conflict: ${other}`);
 					reject(
 						tool.category,
 						`Code Mode exposes both ${other} and ${name} as tools.${key}`,
@@ -505,12 +453,12 @@ export function registerSources(
 		}
 		for (const [category, group] of Map.groupBy(
 			selected.values(),
-			({ tool }) => tool.category,
+			(tool) => tool.category,
 		)) {
-			if (!plan.has(category)) continue;
 			const pending = new Set<ToolDefinition>();
 			try {
-				for (const { source, tool } of group) {
+				for (const tool of group) {
+					const { source } = tool;
 					const native = definition(
 						tool,
 						ctx.cwd,
@@ -536,8 +484,6 @@ export function registerSources(
 				);
 			}
 		}
-		const active = new Set([...baseline, ...info.keys()].filter(hostActive));
-		for (const { name } of owned) active.add(name);
 		const currentNames = pi.getActiveTools();
 		if (
 			active.size !== currentNames.length ||

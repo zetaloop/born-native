@@ -135,36 +135,45 @@ export async function discover(
 
 export async function catalogs(
 	settings: Settings,
-	provider: string,
+	provider: string | undefined,
 	sources: Record<string, Source>,
 	cwd: string,
 	model?: ModelLookup,
 	normalize?: (name: string) => string,
+	pending?: Set<string>,
 ) {
 	const plan = selections(settings, provider);
 	return Promise.all(
 		Array.from(plan, async ([category, choices]) => {
-			const tools: SelectedTool[] = [];
 			const builtin = choices.filter((choice) => choice.source === "builtin");
 			try {
-				for (const [source, group] of Map.groupBy(choices, (c) => c.source)) {
-					if (source === "builtin") continue;
-					tools.push(
-						...(
-							await discover(
-								source,
-								Object.hasOwn(sources, source) ? sources[source] : undefined,
-								cwd,
-								group,
-								model,
-								normalize,
-							)
-						).selected,
-					);
-				}
-				return { category, builtin, tools };
+				const groups = Map.groupBy(
+					choices.filter((c) => c.source !== "builtin"),
+					(c) => c.source,
+				);
+				const selected = await Promise.all(
+					Array.from(groups, async ([source, group]) => {
+						const label = `${source}/${category}`;
+						pending?.add(label);
+						try {
+							return (
+								await discover(
+									source,
+									Object.hasOwn(sources, source) ? sources[source] : undefined,
+									cwd,
+									group,
+									model,
+									normalize,
+								)
+							).selected;
+						} finally {
+							pending?.delete(label);
+						}
+					}),
+				);
+				return { category, builtin, tools: selected.flat() };
 			} catch (error) {
-				return { category, builtin, tools, error: String(error) };
+				return { category, builtin, tools: [], error: String(error) };
 			}
 		}),
 	);
@@ -177,14 +186,11 @@ export function loadout(
 	enabled: ReadonlySet<string>,
 	admitted?: ReadonlySet<string>,
 ) {
-	const counts = new Map<string, number>();
-	for (const group of groups)
-		if (!group.error)
-			for (const { name } of group.tools)
-				counts.set(name, (counts.get(name) ?? 0) + 1);
 	const tools = new Map<string, SelectedTool>(),
 		active = new Set(enabled),
 		errors: string[] = [];
+	const candidates = [];
+	const counts = new Map<string, number>();
 	for (const group of groups) {
 		const keep = new Set<string>();
 		let error = group.error;
@@ -200,7 +206,6 @@ export function loadout(
 				for (const n of enabled)
 					if (registered.get(n) === group.category) keep.add(n);
 		}
-		const duplicate = group.tools.find((t) => (counts.get(t.name) ?? 0) > 1);
 		for (const { name } of group.tools) {
 			if (
 				registered.has(name) &&
@@ -210,8 +215,18 @@ export function loadout(
 			if (admitted && !admitted.has(name))
 				error = `${name} is unavailable in this tool scope`;
 		}
-		if (error || duplicate) {
-			errors.push(error ?? `Conflicting tool name ${duplicate?.name}`);
+		if (error) {
+			errors.push(error);
+			continue;
+		}
+		candidates.push({ group, keep });
+		for (const { name } of group.tools)
+			counts.set(name, (counts.get(name) ?? 0) + 1);
+	}
+	for (const { group, keep } of candidates) {
+		const duplicate = group.tools.find((t) => counts.get(t.name) !== 1);
+		if (duplicate) {
+			errors.push(`Conflicting tool name ${duplicate.name}`);
 			continue;
 		}
 		for (const name of enabled)
