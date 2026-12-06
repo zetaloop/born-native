@@ -452,34 +452,48 @@ function attach(ctx, service, config) {
 		}
 		const key = JSON.stringify([cwd, mode]);
 		if (!sessions.has(key))
-			sessions.set(
-				key,
-				createSources(config, {
+			sessions.set(key, {
+				sources: createSources(config, {
 					permissionMode: mode,
 					environment: scrubbedParentEnv,
 					deliver: (notice) => deliver(agent, notice),
 				}),
-			);
-		const groups = await catalogs(
-			config,
+			});
+		const state = sessions.get(key);
+		const modelKey = JSON.stringify([
 			modelSelection.provider,
-			sessions.get(key),
-			cwd,
-			async () => {
-				const m = await ctx
-					.get("llm")
-					.resolveModelInfo(
-						modelSelection.provider,
-						modelSelection.model,
-						signal,
-					);
-				return {
-					id: m.id,
-					provider: modelSelection.provider,
-					input: m.inputModalities ?? [],
-				};
-			},
-		);
+			modelSelection.model,
+		]);
+		if (
+			state.catalog?.model !== modelKey ||
+			state.catalog.groups.some(
+				(g) => g.error || g.tools.some((t) => t.disconnected?.()),
+			)
+		) {
+			const groups = await catalogs(
+				config,
+				modelSelection.provider,
+				state.sources,
+				cwd,
+				async () => {
+					const m = await ctx
+						.get("llm")
+						.resolveModelInfo(
+							modelSelection.provider,
+							modelSelection.model,
+							signal,
+						);
+					return {
+						id: m.id,
+						provider: modelSelection.provider,
+						input: m.inputModalities ?? [],
+					};
+				},
+			);
+			signal.throwIfAborted();
+			state.catalog = { model: modelKey, groups, guides: new Map() };
+		}
+		const { groups, guides } = state.catalog;
 		signal.throwIfAborted();
 		const candidates = new Set(),
 			held = new Set();
@@ -570,10 +584,21 @@ function attach(ctx, service, config) {
 			for (const t of linked.values()) {
 				if (!t.describe) continue;
 				const complete = specs([...step.view(agent).values()]);
-				const descriptions = await t.describe(
-					complete,
-					hasPtc ? [] : complete.map((d) => d.name),
-				);
+				const direct = hasPtc ? [] : complete.map((d) => d.name);
+				let guide = guides.get(t.name);
+				if (
+					!guide ||
+					!isDeepStrictEqual(guide.tools, complete) ||
+					!isDeepStrictEqual(guide.direct, direct)
+				) {
+					guide = {
+						tools: complete,
+						direct,
+						descriptions: await t.describe(complete, direct),
+					};
+					guides.set(t.name, guide);
+				}
+				const { descriptions } = guide;
 				for (const [n, text] of Object.entries(descriptions))
 					if (external.has(n)) external.get(n).description = text;
 			}
@@ -611,8 +636,8 @@ function attach(ctx, service, config) {
 		agents.delete(agent);
 		if (sessions)
 			await Promise.all(
-				[...sessions.values()].flatMap((s) =>
-					Object.values(s).map((a) => a.close()),
+				[...sessions.values()].flatMap(({ sources }) =>
+					Object.values(sources).map((a) => a.close()),
 				),
 			);
 	}
