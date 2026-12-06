@@ -615,6 +615,7 @@ async function start(
 	}
 	async function close() {
 		closed = true;
+		route?.close();
 		try {
 			await program?.close();
 		} finally {

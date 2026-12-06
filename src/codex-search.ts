@@ -41,10 +41,19 @@ export async function searchRoute(
 					[`model_providers.${provider}.base_url`]: localUrl,
 					[`model_providers.${provider}.supports_websockets`]: false,
 				};
+	const options = { keepAlive: true, proxyEnv: env };
+	const agents = {
+		http: new http.Agent(options),
+		https: new https.Agent(options),
+	};
 	return {
 		model: typeof config.model === "string" ? config.model : undefined,
 		provider: localProvider,
 		threadConfig,
+		close() {
+			agents.http.destroy();
+			agents.https.destroy();
+		},
 		async forward(
 			path: string,
 			body: object,
@@ -103,7 +112,7 @@ export async function searchRoute(
 							method: "POST",
 							headers,
 							signal,
-							agent: new transport.Agent({ proxyEnv: env }),
+							agent: transport === https ? agents.https : agents.http,
 						},
 						(response) => {
 							void text(response).then(
