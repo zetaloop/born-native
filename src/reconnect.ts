@@ -48,9 +48,7 @@ export function reconnect(source: Source): Source {
 			return [...current.values()].map(
 				(t): NativeTool => ({
 					...t,
-					disconnected: () =>
-						closed ||
-						(current.get(t.name)?.disconnected?.() ?? !current.has(t.name)),
+					disconnected: () => closed || !!t.disconnected?.(),
 					async call(args, signal, context) {
 						signal?.throwIfAborted();
 						const tool = await resolve(t);
