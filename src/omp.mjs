@@ -381,11 +381,12 @@ export default async function bornNative(omp) {
 		releaseEval = evalBindings(session, toolSession);
 		const owner = createSources(settings, {
 			deliver({ kind, content, details }) {
-				if (sources === owner)
-					omp.sendMessage(
-						{ customType: kind, content, details, display: true },
-						{ deliverAs: "aside", triggerTurn: true },
-					);
+				if (sources !== owner) return false;
+				omp.sendMessage(
+					{ customType: kind, content, details, display: true },
+					{ deliverAs: "aside", triggerTurn: true },
+				);
+				return true;
 			},
 		});
 		sources = owner;

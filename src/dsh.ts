@@ -5,6 +5,7 @@ import { record, type Settings, shellSelection } from "./settings.ts";
 import type {
 	Confirm,
 	Content,
+	Deliver,
 	Json,
 	ModelLookup,
 	NativeTool,
@@ -22,6 +23,7 @@ function start(
 	permissionMode: string | undefined,
 	parent: NodeJS.ProcessEnv,
 	program: boolean,
+	deliver?: Deliver,
 ) {
 	const args = ["acp", "--patch", patch("dsh.patch.yml")];
 	for (const shell of shells)
@@ -37,6 +39,21 @@ function start(
 	const rpc = new Stdio("dsh", args, { cwd, env }, (message) => {
 		programs.receive(message, rpc);
 		if (!record(message.params)) return;
+		if (message.method === "notice") {
+			const { content } = message.params;
+			void Promise.resolve()
+				.then(() => deliver?.({ kind: "tool-jobs", content: String(content) }))
+				.then(Boolean, () => false)
+				.then((accepted) => {
+					if (!rpc.disconnected)
+						rpc.send({
+							method: "notice/result",
+							id: message.id,
+							params: { accepted },
+						});
+				});
+			return;
+		}
 		if (
 			message.method === "output" &&
 			typeof message.params.text === "string"
@@ -180,6 +197,7 @@ export function dsh(
 	settings: Settings,
 	permissionMode?: string,
 	environment = () => process.env,
+	deliver?: Deliver,
 ): Source {
 	const sessions = new Map<string, ReturnType<typeof start>>();
 	return {
@@ -193,7 +211,14 @@ export function dsh(
 			let session = sessions.get(key);
 			if (!session || session.disconnected()) {
 				if (session) void session.close().catch(() => {});
-				session = start(cwd, profiles, permissionMode, environment(), program);
+				session = start(
+					cwd,
+					profiles,
+					permissionMode,
+					environment(),
+					program,
+					deliver,
+				);
 				sessions.set(key, session);
 			}
 			const tools = await session

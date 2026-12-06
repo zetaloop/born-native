@@ -76,7 +76,7 @@ export interface Notice {
 	content: string | Exclude<Content, { type: "audio" | "file" }>[];
 	details?: unknown;
 }
-export type Deliver = (notice: Notice) => void | Promise<void>;
+export type Deliver = (notice: Notice) => boolean | Promise<boolean>;
 export interface ConversationText {
 	role: "user" | "assistant";
 	text: string;

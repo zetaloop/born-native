@@ -126,7 +126,7 @@ function attach(ctx, service, config) {
 		else if (e.type === "turn/end" || e.type === "step/end") turns?.set(false);
 	});
 	async function deliver(agent, notice) {
-		if (!agents.has(agent)) return;
+		if (!agents.has(agent)) return false;
 		const policy = jobPolicies.get(service.get("job_list", agent)) ?? {};
 		const raw =
 			typeof notice.content === "string"
@@ -147,8 +147,8 @@ function attach(ctx, service, config) {
 			source: { kind: "born-native", form: "notice", summary: notice.kind },
 		});
 		const count = wakeCounts.get(agent) ?? 0;
+		if (!agents.has(agent)) return false;
 		if (
-			agents.has(agent) &&
 			agent.status === "idle" &&
 			!interrupted.has(agent.session) &&
 			policy.completionDelivery !== "quiet" &&
@@ -158,7 +158,8 @@ function attach(ctx, service, config) {
 			if (policy.maxConsecutiveWakes !== undefined)
 				wakeCounts.set(agent, count + 1);
 			agent.followup(message);
-		} else if (agents.has(agent)) agent.inject(message);
+		} else agent.inject(message);
+		return true;
 	}
 	function bindings(exec, mode) {
 		const nested = pipelines.get(service.selectExecutor(exec.agent));

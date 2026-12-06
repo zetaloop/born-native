@@ -107,6 +107,26 @@ export function apply(ctx) {
 				observed.jobId = event.data.jobId;
 		});
 		const decisions = new Map();
+		const notices = new Map();
+		ctx.on("agent/inbox/inserted", ({ agent, message }) => {
+			if (
+				agent !== handle?.agent ||
+				message.source.kind !== "tool-jobs" ||
+				lifetime.signal.aborted
+			)
+				return;
+			const pending = Promise.withResolvers();
+			notices.set(message.id, pending);
+			send({
+				method: "notice",
+				id: message.id,
+				params: { content: message.content.map((b) => b.text).join("\n") },
+			});
+		});
+		lifetime.signal.addEventListener("abort", () => {
+			for (const pending of notices.values()) pending.resolve();
+			notices.clear();
+		});
 		ctx.on("approval/request", async (req, next) => {
 			if (!current || req.agent !== handle?.agent) return next();
 			const id = randomUUID();
@@ -137,6 +157,22 @@ export function apply(ctx) {
 		}
 		const programs = programClient(send);
 		async function request({ id, method, params }) {
+			if (method === "notice/result") {
+				const agent = handle.agent;
+				const message = agent.inbox.nextStep.find((m) => m.id === id);
+				if (
+					params.accepted &&
+					notices.has(id) &&
+					message &&
+					agent.inbox.remove(id)
+				)
+					agent.session.append("user/message", message, {
+						surfaceOp: "append",
+					});
+				notices.get(id)?.resolve();
+				notices.delete(id);
+				return;
+			}
 			if (method === "nested/result") {
 				programs.result({ id, params });
 				return;
@@ -228,6 +264,10 @@ export function apply(ctx) {
 							}
 							if (method !== "tools/call")
 								throw new Error(`Unknown method: ${method}`);
+							if (params.name === "job_output" && notices.size)
+								await Promise.all(
+									Array.from(notices.values(), (n) => n.promise),
+								);
 							agent.session.append("turn/start", { turn: id });
 							current = params;
 							const callId = `born-native-${id}`;

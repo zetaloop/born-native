@@ -526,11 +526,12 @@ export function registerSources(
 		};
 		const owner = host;
 		sources = createSources(settings, ({ kind, content, details }) => {
-			if (host === owner)
-				pi.sendMessage(
-					{ customType: kind, content, details, display: true },
-					{ triggerTurn: !owner.interrupted, deliverAs: "followUp" },
-				);
+			if (host !== owner) return false;
+			pi.sendMessage(
+				{ customType: kind, content, details, display: true },
+				{ triggerTurn: !owner.interrupted, deliverAs: "followUp" },
+			);
+			return true;
 		});
 		await select(ctx, ctx.model);
 	});

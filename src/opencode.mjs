@@ -173,7 +173,7 @@ export default {
 				return state;
 			}
 			const deliver = Effect.fnUntraced(function* (sid, state, kind, content) {
-				if (sessions.get(sid) !== state) return;
+				if (sessions.get(sid) !== state) return false;
 				const parts = [];
 				for (const b of typeof content === "string"
 					? [{ type: "text", text: content }]
@@ -195,6 +195,7 @@ export default {
 					description: kind,
 					resume: !state.interrupted,
 				});
+				return true;
 			});
 			function release(sid) {
 				const state = sessions.get(sid);
