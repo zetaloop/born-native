@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { record, type Settings } from "./settings.ts";
+import { record, type Settings, shellSelection } from "./settings.ts";
 import type {
 	Confirm,
 	ConsumerModel,
@@ -120,23 +120,15 @@ export function omp(
 	const sessions = new Map<string, ReturnType<typeof start>>();
 	return {
 		async tools(cwd, choices, lookup) {
-			if (
-				choices.some((c) => c.category === "shell" && !c.name) &&
-				!choices.some((c) => c.category === "shell" && c.name === "bash") &&
-				settings.shell &&
-				settings.shell !== "bash"
-			)
-				throw new Error(
-					`OMP's model shell is bash; ${settings.shell} is unavailable`,
-				);
 			let worker = sessions.get(cwd);
 			if (!worker) {
 				worker = start(cwd, environment(), deliver);
 				sessions.set(cwd, worker);
 			}
+			let tools: NativeTool[];
 			try {
 				const model = await lookup?.();
-				return await (await worker).list(
+				tools = await (await worker).list(
 					model && {
 						id: model.id,
 						...(model.provider && { provider: model.provider }),
@@ -153,6 +145,7 @@ export function omp(
 				}
 				throw e;
 			}
+			return shellSelection(choices, settings.shell).select(tools);
 		},
 		async close() {
 			await Promise.all(

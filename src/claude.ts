@@ -10,7 +10,12 @@ import {
 	toMcpModelContent,
 } from "@earendil-works/pi-mcp";
 import spawn from "cross-spawn";
-import type { Category, Settings, Shell } from "./settings.ts";
+import {
+	type Category,
+	type Settings,
+	type Shell,
+	shellSelection,
+} from "./settings.ts";
 import type { Json, NativeTool, Source } from "./source.ts";
 
 const categories = new Map<string, Category>([
@@ -30,7 +35,6 @@ const shells: Record<Shell, string> = {
 	zsh: "Bash",
 	pwsh: "PowerShell",
 };
-const namedShells: Record<string, Shell> = { Bash: "bash", PowerShell: "pwsh" };
 
 function shellEnvironment(
 	shell: Shell | undefined,
@@ -161,25 +165,20 @@ export function claude(
 	return {
 		async tools(cwd, choices) {
 			const result = new Map<string, NativeTool>();
-			// A named selection takes precedence over the source's default shell selection.
-			for (const choice of [...choices].sort(
-				(a, b) => Number(!!a.name) - Number(!!b.name),
-			)) {
-				const shell =
-					choice.category === "shell"
-						? choice.name
-							? namedShells[choice.name]
-							: settings.shell
-						: undefined;
-				const name = choice.name ?? (shell ? shells[shell] : undefined);
-				for (const tool of (await connection(cwd, shell)).tools)
-					if (
-						tool.category === choice.category &&
-						(!name || tool.name === name)
-					)
-						result.set(tool.name, tool);
+			const selected = shellSelection(choices, settings.shell, shells);
+			if (
+				choices.some(
+					(c) => c.category !== "shell" || (!c.name && !settings.shell),
+				)
+			)
+				for (const t of (await connection(cwd)).tools) result.set(t.name, t);
+			for (const [name, shell] of selected.requested) {
+				const tool = (await connection(cwd, shell)).tools.find(
+					(t) => t.name === name,
+				);
+				if (tool) result.set(name, tool);
 			}
-			return [...result.values()];
+			return selected.select([...result.values()]);
 		},
 		async close() {
 			await Promise.all(

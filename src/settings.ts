@@ -20,6 +20,53 @@ export interface Choice {
 	name?: string;
 	alias?: string;
 }
+export function shellSelection(
+	choices: readonly Choice[],
+	preference: Shell | undefined,
+	names: Record<Shell, string> = { bash: "bash", zsh: "zsh", pwsh: "pwsh" },
+	defaultName?: string,
+) {
+	const shellChoices = choices.filter((c) => c.category === "shell");
+	const whole = shellChoices.some((c) => !c.name);
+	const preferred = whole
+		? preference
+			? names[preference]
+			: defaultName
+		: undefined;
+	const requested = new Map<string, Shell | undefined>();
+	if (preferred) requested.set(preferred, preference);
+	for (const { name } of shellChoices) {
+		if (name)
+			requested.set(
+				name,
+				(Object.keys(names) as Shell[]).find((s) => names[s] === name),
+			);
+	}
+	return {
+		requested,
+		select<T extends { name: string; category: Category }>(available: T[]) {
+			const interpreters = Object.values(names);
+			if (
+				preferred &&
+				!available.some(
+					(t) =>
+						t.category === "shell" &&
+						requested.has(t.name) &&
+						interpreters.includes(t.name),
+				)
+			)
+				throw new Error(
+					`No ${preference ?? preferred} shell in the source tool catalog`,
+				);
+			return available.filter(
+				(t) =>
+					t.category !== "shell" ||
+					requested.has(t.name) ||
+					(whole && (!preferred || !interpreters.includes(t.name))),
+			);
+		},
+	};
+}
 export interface Settings {
 	shell?: Shell;
 	providers?: Record<string, unknown>;

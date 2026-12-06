@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { ProgramCalls, programTools } from "./program.ts";
-import { isShell, record, type Settings } from "./settings.ts";
+import { record, type Settings, shellSelection } from "./settings.ts";
 import type {
 	Confirm,
 	Json,
@@ -170,14 +170,10 @@ export function dsh(
 	const sessions = new Map<string, ReturnType<typeof start>>();
 	return {
 		async tools(cwd, choices, model) {
-			const shellChoices = choices.filter((c) => c.category === "shell");
-			const shells = new Set(shellChoices.map((c) => c.name).filter(isShell));
-			const preferred =
-				!shells.size && shellChoices.some((c) => !c.name)
-					? settings.shell
-					: undefined;
-			if (preferred) shells.add(preferred);
-			const profiles = (["bash", "pwsh"] as const).filter((s) => shells.has(s));
+			const shells = shellSelection(choices, settings.shell);
+			const profiles = (["bash", "pwsh"] as const).filter((s) =>
+				shells.requested.has(s),
+			);
 			const program = choices.some((c) => c.category === "codemode");
 			const key = program ? "ptc" : profiles.join(" ");
 			let session = sessions.get(key);
@@ -202,15 +198,7 @@ export function dsh(
 					}
 					throw error;
 				});
-			if (preferred && !tools.some((t) => t.name === preferred))
-				throw new Error(`DSH offers no ${preferred} shell in this profile`);
-			return tools.filter((tool) =>
-				choices.some(({ category, name }) => {
-					if (category !== tool.category) return false;
-					if (name) return tool.name === name;
-					return !isShell(tool.name) || !shells.size || shells.has(tool.name);
-				}),
-			);
+			return shells.select(tools);
 		},
 		async close() {
 			await Promise.all([...sessions.values()].map((s) => s.close()));

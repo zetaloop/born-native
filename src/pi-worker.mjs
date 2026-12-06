@@ -1,5 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createInterface } from "node:readline";
+import { promisify } from "node:util";
 import {
 	createBashToolDefinition,
 	createCodemodeExtension,
@@ -152,11 +153,13 @@ async function request({ id, method, params }) {
 			if (!shells.has(params.shell)) {
 				const shellPath =
 					params.shell === "zsh"
-						? execFileSync(
-								process.platform === "win32" ? "where.exe" : "which",
-								["zsh"],
-								{ encoding: "utf8", windowsHide: true },
-							).split(/\r?\n/)[0]
+						? (
+								await promisify(execFile)(
+									process.platform === "win32" ? "where.exe" : "which",
+									["zsh"],
+									{ encoding: "utf8", windowsHide: true },
+								)
+							).stdout.split(/\r?\n/)[0]
 						: undefined;
 				shells.set(
 					params.shell,
