@@ -8,7 +8,7 @@ if (inherited) process.env.BUN_OPTIONS = inherited;
 else delete process.env.BUN_OPTIONS;
 
 const root = posix.dirname(Bun.main.replaceAll("\\", "/"));
-let entry, renderer;
+let entry, renderer, capabilities, registry, calls;
 for (const name of readdirSync(root)) {
 	if (!name.endsWith(".js")) continue;
 	const path = posix.join(root, name);
@@ -16,10 +16,63 @@ for (const name of readdirSync(root)) {
 	if (/export\s*\{[^}]*\bstartMCPServer\b/.test(source)) entry = path;
 	if (/export\s*\{[^}]*\brenderToolResultForMCP\b/.test(source))
 		renderer = path;
-	if (entry && renderer) break;
+	if (source.includes("disableBackgroundCompletionNotice(){"))
+		capabilities = path;
+	if (/export\s*\{[^}]*\bcheckPlainCall\b/.test(source)) calls = path;
+	if (
+		source.includes("applyOffsetsAndEvict(") &&
+		source.includes("takeConcurrencySlot(") &&
+		source.includes("getTranscript(")
+	) {
+		registry ??= Object.values(await import(path)).find(
+			(fn) =>
+				typeof fn === "function" &&
+				[
+					".tasks",
+					"applyOffsetsAndEvict(",
+					"getTranscript(",
+					"takeConcurrencySlot(",
+				].every((key) => String(fn).includes(key)),
+		);
+	}
+	if (entry && renderer && capabilities && registry && calls) break;
 }
 if (!entry || !renderer)
 	throw new Error("Claude Code's native MCP renderer is unavailable");
+if (!capabilities || !registry || !calls)
+	throw new Error("Claude Code's native background tasks are unavailable");
+const caps = Object.values(await import(capabilities)).find(
+	(c) => c?.prototype?.disableBackgroundCompletionNotice,
+);
+caps.prototype.disableBackgroundCompletionNotice = () => {};
+const plain = { ...(await import(calls)) };
+let tasks;
+mock.module(calls, () => ({
+	...plain,
+	checkPlainCall(tool, args, ctx, ...rest) {
+		if (!tasks) {
+			// The stdio server supplies a shared no-op task registry and fresh state per call.
+			let state = ctx.getAppState();
+			tasks = registry(
+				() => state,
+				(update) => {
+					state = update(state);
+				},
+			);
+			Object.assign(ctx.taskRegistry, tasks);
+			const queue = ctx.messageQueue;
+			queue.subscribe(() => {
+				for (const item of queue.dequeueAllMatching(
+					(m) => m.mode === "task-notification",
+				))
+					process.stdout.write(
+						`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/born-native/task", params: { content: item.value, taskId: item.taskId } })}\n`,
+					);
+			});
+		}
+		return plain.checkPlainCall(tool, args, ctx, ...rest);
+	},
+}));
 
 function displayFields(name, data) {
 	if (!data || typeof data !== "object") return;
@@ -68,6 +121,9 @@ function displayFields(name, data) {
 		case "PowerShell":
 			if (data.backgroundTaskId)
 				return { backgroundTaskId: data.backgroundTaskId };
+			break;
+		case "Monitor":
+			return { backgroundTaskId: data.taskId };
 	}
 }
 

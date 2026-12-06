@@ -36,7 +36,7 @@ export function createSources(
 ) {
 	return {
 		codex: reconnect(codex(settings, environment)),
-		claude: reconnect(claude(settings, environment)),
+		claude: reconnect(claude(settings, environment, deliver)),
 		dsh: reconnect(dsh(settings, permissionMode, environment, deliver)),
 		pi: reconnect(pi(settings, environment)),
 		omp: reconnect(omp(settings, environment, deliver)),

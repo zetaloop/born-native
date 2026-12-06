@@ -12,11 +12,12 @@ import {
 import { spawnSync } from "cross-spawn";
 import {
 	type Category,
+	record,
 	type Settings,
 	type Shell,
 	shellSelection,
 } from "./settings.ts";
-import type { Json, NativeTool, Source } from "./source.ts";
+import type { Deliver, Json, NativeTool, Source } from "./source.ts";
 
 const categories = new Map<string, Category>([
 	["Read", "edit"],
@@ -29,6 +30,8 @@ const categories = new Map<string, Category>([
 	["WebFetch", "search"],
 	["Bash", "shell"],
 	["PowerShell", "shell"],
+	["TaskStop", "shell"],
+	["Monitor", "shell"],
 ]);
 const shells: Record<Shell, string> = {
 	bash: "Bash",
@@ -61,6 +64,8 @@ async function connect(
 	cwd: string,
 	shell: Shell | undefined,
 	env: NodeJS.ProcessEnv,
+	deliver: Deliver | undefined,
+	owners: Map<string, NativeTool>,
 ) {
 	const preload = new URL("../src/claude-render.mjs", import.meta.url).href;
 	const option = `--preload=data:text/javascript,${encodeURIComponent(`await import(${JSON.stringify(preload)})`)}`;
@@ -81,8 +86,20 @@ async function connect(
 		requestTimeoutMs: 0,
 	});
 	let closed = false;
+	let stop: NativeTool | undefined;
 	client.onClose(() => {
 		closed = true;
+		for (const [id, t] of owners) if (t === stop) owners.delete(id);
+	});
+	client.onNotification("notifications/born-native/task", (params) => {
+		if (!record(params) || typeof params.content !== "string") return;
+		void Promise.resolve(
+			deliver?.({
+				kind: "task-notification",
+				content: params.content,
+				details: { taskId: params.taskId },
+			}),
+		).catch((error) => console.error("Claude notification:", error));
 	});
 	try {
 		await client.connect(transport);
@@ -100,6 +117,13 @@ async function connect(
 					description: tool.description ?? tool.name,
 					parameters: normalizeMcpInputSchema(tool.inputSchema),
 					async call(args, signal, context) {
+						const id = args.task_id ?? args.shell_id;
+						const owner =
+							tool.name === "TaskStop" && typeof id === "string"
+								? owners.get(id)
+								: undefined;
+						if (owner && owner !== stop)
+							return owner.call(args, signal, context);
 						const result = await client.callTool(tool.name, args, {
 							...(signal && { signal }),
 							...(context?.update && {
@@ -122,6 +146,19 @@ async function connect(
 							},
 						});
 						const { content: raw, structuredContent, ...metadata } = result;
+						const fields = result._meta?.["born-native/display"];
+						if (
+							stop &&
+							record(fields) &&
+							typeof fields.backgroundTaskId === "string"
+						)
+							owners.set(fields.backgroundTaskId, stop);
+						if (
+							tool.name === "TaskStop" &&
+							!result.isError &&
+							typeof id === "string"
+						)
+							owners.delete(id);
 						return {
 							content,
 							details: isDeepStrictEqual(raw, content)
@@ -136,6 +173,7 @@ async function connect(
 				},
 			];
 		});
+		stop = tools.find((t) => t.name === "TaskStop");
 		return { tools, disconnected: () => closed, close: () => client.close() };
 	} catch (error) {
 		await client.close();
@@ -154,8 +192,10 @@ async function connect(
 export function claude(
 	settings: Settings,
 	environment = () => process.env,
+	deliver?: Deliver,
 ): Source {
 	const connections = new Map<string, ReturnType<typeof connect>>();
+	const owners = new Map<string, Map<string, NativeTool>>();
 	async function connection(cwd: string, shell?: Shell) {
 		const key = JSON.stringify([cwd, shell]);
 		let promise = connections.get(key);
@@ -167,10 +207,14 @@ export function claude(
 			connections.delete(key);
 		promise = connections.get(key);
 		if (!promise) {
-			promise = connect(cwd, shell, environment()).catch((error) => {
-				if (connections.get(key) === promise) connections.delete(key);
-				throw error;
-			});
+			const tasks = owners.get(cwd) ?? new Map<string, NativeTool>();
+			owners.set(cwd, tasks);
+			promise = connect(cwd, shell, environment(), deliver, tasks).catch(
+				(error) => {
+					if (connections.get(key) === promise) connections.delete(key);
+					throw error;
+				},
+			);
 			connections.set(key, promise);
 		}
 		return promise;
@@ -185,10 +229,12 @@ export function claude(
 			)
 				for (const t of (await connection(cwd)).tools) result.set(t.name, t);
 			for (const [name, shell] of selected.requested) {
-				const tool = (await connection(cwd, shell)).tools.find(
-					(t) => t.name === name,
-				);
-				if (tool) result.set(name, tool);
+				for (const tool of (await connection(cwd, shell)).tools)
+					if (
+						tool.name === name ||
+						(shell && (tool.name === "TaskStop" || tool.name === "Monitor"))
+					)
+						result.set(tool.name, tool);
 			}
 			return selected.select([...result.values()]);
 		},
@@ -197,6 +243,7 @@ export function claude(
 				[...connections.values()].map(async (p) => (await p).close()),
 			);
 			connections.clear();
+			owners.clear();
 		},
 	};
 }

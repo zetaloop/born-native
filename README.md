@@ -34,7 +34,7 @@ Use `source/tool:alias` to register an imported tool under a different name, for
 | Source   | `edit`                                  | `shell`                                              | `grep`                             | `search`                  |
 | -------- | --------------------------------------- | ---------------------------------------------------- | ---------------------------------- | ------------------------- |
 | `codex`  | `apply_patch`, `view_image`             | `exec_command`, `write_stdin`                        |                                    | `web.run`                 |
-| `claude` | `Read`, `Write`, `Edit`, `NotebookEdit` | `Bash`, `PowerShell`                                 | `Glob`, `Grep`                     | `WebSearch`, `WebFetch`   |
+| `claude` | `Read`, `Write`, `Edit`, `NotebookEdit` | `Bash`, `PowerShell`, `TaskStop`, `Monitor`          | `Glob`, `Grep`                     | `WebSearch`, `WebFetch`   |
 | `dsh`    | `read`, `read_image`, `write`, `edit`   | `bash`, `pwsh`, `job_list`, `job_output`, `job_kill` | `glob`, `grep`                     | `web_search`, `web_fetch` |
 | `pi`     | `read`, `write`, `edit`                 | `bash`, `powershell`                                 | `grep`, `find`, `ls`               |                           |
 | `omp`    | `read`, `write`, `edit`, `ast_edit`     | `bash`                                               | `glob`, `grep`, `ast_grep`, `find` | `web_search`              |
