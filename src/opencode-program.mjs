@@ -1,5 +1,5 @@
 import { Context, Effect, Schema } from "effect";
-import { loadout } from "./catalog.ts";
+import { linkedTools, loadout } from "./catalog.ts";
 import { applyStore } from "./program.ts";
 
 const sessions = Context.Service("@opencode/SessionContext"),
@@ -111,6 +111,7 @@ export const programFor = (snapshot, groups, registered, slots) =>
 		);
 		const routed = new Map(),
 			tools = [];
+		const linked = linkedTools(plan.tools);
 		const definitions = new Map(snapshot.definitions.map((d) => [d.name, d]));
 		for (const n of plan.active) {
 			const t = plan.tools.get(n);
@@ -118,7 +119,7 @@ export const programFor = (snapshot, groups, registered, slots) =>
 				const key = slots.get(t);
 				if (!definitions.has(key)) continue;
 				routed.set(n, definitions.get(key));
-				tools.push(t);
+				tools.push(linked.get(n));
 			} else if (nested.has(n)) {
 				const d = nested.get(n),
 					cm = d.options?.codemode;

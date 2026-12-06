@@ -1,7 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import { Tool } from "@opencode/plugin/effect";
 import { Context, Effect, Stream } from "effect";
-import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
+import {
+	catalogs,
+	createSources,
+	linkedTools,
+	loadout,
+	searchHistory,
+} from "./catalog.ts";
 import {
 	currentBinding,
 	currentProgram,
@@ -163,7 +169,7 @@ export default {
 				for (const [key, { provider, tool }] of slots) {
 					if (editor.get(key))
 						throw new Error(`OpenCode tool ${key} is already registered`);
-					const action = `born_native_${tool.source}_${tool.nativeName}`;
+					const action = `born_native_${tool.source}_${tool.nativeName.replaceAll(".", "_")}`;
 					editor.add({
 						name: key,
 						description: tool.description,
@@ -391,7 +397,8 @@ export default {
 								: undefined),
 					}));
 					const plan = loadout(admitted, registered, enabled);
-					const controls = [...plan.tools.values()].filter(
+					const linked = linkedTools(plan.tools);
+					const controls = [...linked.values()].filter(
 						(t) => t.category === "codemode",
 					);
 					const program = controls.length
@@ -443,7 +450,7 @@ export default {
 						if (
 							event.tools[name].description === slots.get(key).tool.description
 						)
-							event.tools[name].description = t.description;
+							event.tools[name].description = linked.get(name).description;
 						if (program && t.category === "codemode" && !t.describe)
 							event.tools[name].description +=
 								`\n\n${programCatalog(program.tools)}`;

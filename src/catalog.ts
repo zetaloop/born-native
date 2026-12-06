@@ -72,26 +72,18 @@ export async function discover(
 			aliases.set(name, alias);
 		}
 	}
-	const references = (text: string) =>
-		aliases.size
-			? text.replace(/`([^`\n]+)`/g, (original, ref: string) => {
-					const alias = aliases.get(ref);
-					return alias ? `\`${normalize(alias)}\`` : original;
-				})
-			: text;
 	return {
 		source,
 		selected: Array.from(selected, (tool): SelectedTool => {
-			const nativeName = tool.name.replaceAll(".", "_"),
-				name = normalize(aliases.get(tool.name) ?? nativeName);
-			const description = references(tool.description);
-			const describe = tool.describe;
+			const nativeName = tool.name,
+				name = normalize(
+					aliases.get(nativeName) ?? nativeName.replaceAll(".", "_"),
+				);
 			return {
 				...tool,
 				source,
 				name,
 				nativeName,
-				description,
 				async call(args, signal, context) {
 					const scope = programValue.getStore();
 					if (
@@ -107,30 +99,59 @@ export async function discover(
 					scope.encoded = true;
 					return result;
 				},
-				...(tool.promptGuidelines && {
-					promptGuidelines: tool.promptGuidelines.map(references),
-				}),
-				...(describe &&
-					(aliases.size || name !== tool.name) && {
-						async describe(tools, direct) {
-							const guides = await describe(tools, direct);
-							return Object.fromEntries(
-								Object.entries(guides).map(([key, value]) =>
-									key === tool.name
-										? [
-												name,
-												value.startsWith(tool.description)
-													? description + value.slice(tool.description.length)
-													: references(value),
-											]
-										: [key, value],
-								),
-							);
-						},
-					}),
 			};
 		}),
 	};
+}
+
+/** Resolve references against the tools admitted together, including names normalized by the host. */
+export function linkedTools(selected: ReadonlyMap<string, SelectedTool>) {
+	const linked = new Map(selected);
+	for (const tools of Map.groupBy(
+		selected.values(),
+		(t) => t.source,
+	).values()) {
+		const names = new Map(
+			tools
+				.filter((t) => t.nativeName !== t.name)
+				.map((t) => [t.nativeName, t.name]),
+		);
+		if (!names.size) continue;
+		const references = (s: string) =>
+			s.replace(
+				/(?<=`)[\w.-]+(?=`|\()|(?<=\btools\.)[\w-]+|(?<=\b(?:[Uu]se|[Cc]all|[Ii]nvoke) )[\w.-]+|\b[\w.-]+(?= tools?\b)/g,
+				(ref) => names.get(ref) ?? ref,
+			);
+		for (const tool of tools) {
+			const originalDescription = tool.description;
+			const description = references(originalDescription);
+			const describe = tool.describe;
+			linked.set(tool.name, {
+				...tool,
+				description,
+				...(tool.promptSnippet && {
+					promptSnippet: references(tool.promptSnippet),
+				}),
+				...(tool.promptGuidelines && {
+					promptGuidelines: tool.promptGuidelines.map(references),
+				}),
+				...(describe && {
+					async describe(catalog, direct) {
+						const guides = await describe(catalog, direct);
+						return Object.fromEntries(
+							Object.entries(guides).map(([key, value]) => [
+								names.get(key) ?? key,
+								value.startsWith(originalDescription)
+									? description + value.slice(originalDescription.length)
+									: value,
+							]),
+						);
+					},
+				}),
+			});
+		}
+	}
+	return linked;
 }
 
 export async function catalogs(

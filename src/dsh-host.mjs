@@ -1,7 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
-import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
+import {
+	catalogs,
+	createSources,
+	linkedTools,
+	loadout,
+	searchHistory,
+} from "./catalog.ts";
 import { presentation } from "./dsh-display.mjs";
 import { applyStore, ProgramTurns, programCatalog } from "./program.ts";
 import { readSettings } from "./settings.ts";
@@ -537,8 +543,9 @@ function attach(ctx, service, config) {
 			if (hasPtc || control?.tools.some((t) => t.name === "run_code"))
 				allowed.add("run_code");
 			const plan = loadout(groups, registered, enabled, allowed);
+			const linked = linkedTools(plan.tools);
 			const external = new Map(
-				[...plan.tools].map(([name, t]) => [name, definition(t, cwd)]),
+				[...linked].map(([name, t]) => [name, definition(t, cwd)]),
 			);
 			if (plan.errors.length) ctx.logger.warn(plan.errors.join("; "));
 			const step = {
@@ -560,7 +567,7 @@ function attach(ctx, service, config) {
 				},
 			};
 			routes.set(step, plan.tools);
-			for (const t of plan.tools.values()) {
+			for (const t of linked.values()) {
 				if (!t.describe) continue;
 				const complete = specs([...step.view(agent).values()]);
 				const descriptions = await t.describe(

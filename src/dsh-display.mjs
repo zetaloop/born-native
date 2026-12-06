@@ -37,7 +37,8 @@ function fileDiffs(change) {
 export function presentation(tool, args, result, cwd) {
 	if (tool.source === "dsh") return result.details;
 	const data = nativeDetails(result);
-	const { nativeName: name, category } = tool;
+	const { category } = tool;
+	const name = tool.nativeName.replaceAll(".", "_");
 	const title = name === "write_stdin" ? "Terminal" : name;
 	const subject = callSubject(name, args, cwd);
 	const row = { title, summary: subject };

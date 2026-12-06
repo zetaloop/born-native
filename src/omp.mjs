@@ -2,7 +2,13 @@ import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema/wire";
 import { callSessionTool } from "@oh-my-pi/pi-coding-agent/eval/js/tool-bridge";
 import { BUILTIN_TOOLS } from "@oh-my-pi/pi-coding-agent/tools";
 import { normalizeToolName } from "@oh-my-pi/pi-coding-agent/tools/builtin-names";
-import { catalogs, createSources, loadout, searchHistory } from "./catalog.ts";
+import {
+	catalogs,
+	createSources,
+	linkedTools,
+	loadout,
+	searchHistory,
+} from "./catalog.ts";
 import { toolRenderers } from "./omp-render.mjs";
 import { branchStore, ProgramTurns } from "./program.ts";
 import { readSettings } from "./settings.ts";
@@ -46,7 +52,10 @@ function definition(name, tool, cwd, bindings) {
 		description: tool.description,
 		parameters: tool.parameters,
 		defaultInactive: true,
-		...toolRenderers({ ...tool, name: tool.nativeName }, cwd),
+		...toolRenderers(
+			{ ...tool, name: tool.nativeName.replaceAll(".", "_") },
+			cwd,
+		),
 		loadMode: "essential",
 		...(tool.grammar && {
 			customFormat: { syntax: "lark", definition: tool.grammar },
@@ -210,6 +219,7 @@ export default async function bornNative(omp) {
 			normalizeToolName,
 		);
 		const plan = loadout(groups, registered, enabled);
+		const selected = linkedTools(plan.tools);
 		if (
 			!owned.size &&
 			!changed.size &&
@@ -229,7 +239,7 @@ export default async function bornNative(omp) {
 				});
 		};
 		try {
-			for (const [name, tool] of plan.tools) {
+			for (const [name, tool] of selected) {
 				remember(name);
 				const original = registry.get(name);
 				const def = definition(name, tool, cwd, bindings);
@@ -293,7 +303,7 @@ export default async function bornNative(omp) {
 				[...mounted].filter((n) => plan.active.has(n) && !owned.has(n)),
 				true,
 			);
-			for (const t of plan.tools.values()) {
+			for (const t of selected.values()) {
 				if (!t.describe) continue;
 				const tools = programTools();
 				const descriptions = await t.describe(

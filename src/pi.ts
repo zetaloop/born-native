@@ -9,6 +9,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
 	catalogs,
+	linkedTools,
 	loadout,
 	type SelectedTool,
 	searchHistory,
@@ -103,7 +104,7 @@ function definition(
 		direct: string[] = [];
 	let guide: Promise<Record<string, string>> | undefined;
 	const def: ToolDefinition = {
-		...toolRenderers(tool.nativeName, cwd, source),
+		...toolRenderers(tool.nativeName.replaceAll(".", "_"), cwd, source),
 		name: tool.name,
 		label: tool.name,
 		description: tool.description,
@@ -246,8 +247,12 @@ function definition(
 			return { ...visible, details: visible.details };
 		},
 	};
-	const describe = tool.describe;
-	if (describe) guides.set(def, () => (guide ??= describe(callable, direct)));
+	if (tool.describe)
+		guides.set(
+			def,
+			() =>
+				(guide ??= tool.describe?.(callable, direct) ?? Promise.resolve({})),
+		);
 	return def;
 }
 
@@ -484,6 +489,19 @@ export function registerSources(
 				);
 			}
 		}
+		let refresh = false;
+		for (const [name, linked] of linkedTools(selected)) {
+			const tool = selected.get(name);
+			const def = session.getToolDefinition(name);
+			if (!tool || linked === tool || !def || !owned.has(def)) continue;
+			refresh = true;
+			Object.assign(tool, linked);
+			def.description = linked.description;
+			if (linked.promptSnippet) def.promptSnippet = linked.promptSnippet;
+			if (linked.promptGuidelines)
+				def.promptGuidelines = [...linked.promptGuidelines];
+		}
+		if (refresh) session.resourceLoader.getExtensions().runtime.refreshTools();
 		const currentNames = pi.getActiveTools();
 		if (
 			active.size !== currentNames.length ||
