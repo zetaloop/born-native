@@ -11,6 +11,7 @@ import {
 	catalogs,
 	linkedTools,
 	loadout,
+	needsDiscovery,
 	type SelectedTool,
 	searchHistory,
 } from "./catalog.ts";
@@ -332,6 +333,7 @@ export function registerSources(
 				session: AgentSession;
 				interrupted: boolean;
 				configured: (name: string) => boolean;
+				catalog: Awaited<ReturnType<typeof catalogs>>;
 				bindings: ReturnType<typeof programBindings>;
 		  }
 		| undefined;
@@ -387,6 +389,7 @@ export function registerSources(
 			pending,
 		);
 		if (current !== revision) return;
+		host.catalog = groups;
 		clearLoading?.();
 		const baseline = new Set(pi.getActiveTools());
 		if (owned.size) {
@@ -517,6 +520,7 @@ export function registerSources(
 		host = {
 			session,
 			interrupted: false,
+			catalog: [],
 			bindings: programBindings(session),
 			configured: builtinSelection(session, ctx.cwd, event.reason === "reload"),
 		};
@@ -531,6 +535,9 @@ export function registerSources(
 		await select(ctx, ctx.model);
 	});
 	pi.on("model_select", (event, ctx) => select(ctx, event.model));
+	pi.on("before_agent_start", async (_event, ctx) => {
+		if (host && needsDiscovery(host.catalog)) await select(ctx, ctx.model);
+	});
 	pi.on("turn_start", () => host?.bindings.turns.set(true));
 	pi.on("turn_end", () => host?.bindings.turns.set(false));
 	pi.on("agent_end", () => host?.bindings.turns.set(false));

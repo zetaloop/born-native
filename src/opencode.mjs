@@ -6,6 +6,7 @@ import {
 	createSources,
 	linkedTools,
 	loadout,
+	needsDiscovery,
 	searchHistory,
 } from "./catalog.ts";
 import {
@@ -68,12 +69,7 @@ export default {
 					if (!input.tools || !providers.includes(provider)) return;
 					const state = session(input.session.id);
 					let entry = state.tools.get(provider);
-					if (
-						entry?.model !== id ||
-						entry.groups.some(
-							(g) => g.error || g.tools.some((t) => t.disconnected?.()),
-						)
-					) {
+					if (entry?.model !== id || needsDiscovery(entry.groups)) {
 						const groups = yield* Effect.promise(() =>
 							catalogs(settings, provider, state.sources, cwd, () => ({
 								provider,

@@ -200,6 +200,10 @@ export async function catalogs(
 	);
 }
 
+export function needsDiscovery(groups: Awaited<ReturnType<typeof catalogs>>) {
+	return groups.some((g) => g.error || g.tools.some((t) => t.disconnected?.()));
+}
+
 /** Registered names map to a category only for the host's own tools. */
 export function loadout(
 	groups: Awaited<ReturnType<typeof catalogs>>,

@@ -6,6 +6,7 @@ import {
 	createSources,
 	linkedTools,
 	loadout,
+	needsDiscovery,
 	searchHistory,
 } from "./catalog.ts";
 import { presentation } from "./dsh-display.mjs";
@@ -468,9 +469,7 @@ function attach(ctx, service, config) {
 		]);
 		if (
 			state.catalog?.model !== modelKey ||
-			state.catalog.groups.some(
-				(g) => g.error || g.tools.some((t) => t.disconnected?.()),
-			)
+			needsDiscovery(state.catalog.groups)
 		) {
 			const groups = await catalogs(
 				config,

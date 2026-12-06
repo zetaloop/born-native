@@ -7,6 +7,7 @@ import {
 	createSources,
 	linkedTools,
 	loadout,
+	needsDiscovery,
 	searchHistory,
 } from "./catalog.ts";
 import { evalBindings } from "./omp-eval.mjs";
@@ -93,6 +94,7 @@ export default async function bornNative(omp) {
 	const settings = await readSettings("omp");
 	if (!Object.keys(settings.providers ?? {}).length) return;
 	let session, registry, toolSession, sources, unsubscribe, requested;
+	let catalog = [];
 	const changed = new Map(),
 		owned = new Map();
 	const restoreDocs = [];
@@ -222,6 +224,7 @@ export default async function bornNative(omp) {
 			normalizeToolName,
 		);
 		const plan = loadout(groups, registered, enabled);
+		catalog = groups;
 		const selected = linkedTools(plan.tools);
 		if (
 			!owned.size &&
@@ -333,7 +336,8 @@ export default async function bornNative(omp) {
 	}
 	function refresh(context) {
 		const next = session.model;
-		if (requested === next) return queue;
+		if (requested === next && !needsDiscovery(catalog)) return queue;
+		catalog = [];
 		requested = next;
 		queue = queue
 			.catch(() => {})
@@ -358,6 +362,7 @@ export default async function bornNative(omp) {
 		}
 		const previous = sources;
 		sources = requested = undefined;
+		catalog = [];
 		await Promise.all(Object.values(previous ?? {}).map((s) => s.close()));
 		queue = Promise.resolve();
 	}
