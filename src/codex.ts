@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { mkdtempDisposable, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import spawn from "cross-spawn";
 import { commandOutput } from "./codex-output.ts";
 import type { codexProgram } from "./codex-program.ts";
 import { searchRoute } from "./codex-search.ts";
-import { localEndpoint } from "./endpoint.ts";
+import { codexServer } from "./codex-server.ts";
+import type { localEndpoint } from "./endpoint.ts";
 import { record, type Settings } from "./settings.ts";
 import type {
 	Confirm,
@@ -16,7 +16,6 @@ import type {
 	Source,
 	Update,
 } from "./source.ts";
-import { Stdio } from "./stdio.ts";
 
 interface Invocation {
 	id: string;
@@ -58,12 +57,9 @@ async function start(
 	settings: Settings,
 	mode: "tools" | "search" | "program",
 	env: NodeJS.ProcessEnv,
+	server: ReturnType<typeof codexServer>,
 ) {
-	const directory = await mkdtempDisposable(
-		join(tmpdir(), "born-native-codex-"),
-	);
 	let active: Invocation | undefined;
-	let rpc: Stdio | undefined;
 	let threadId: string;
 	let slug: string;
 	const valueModel = "born-native-program";
@@ -74,7 +70,12 @@ async function start(
 	let route: Awaited<ReturnType<typeof searchRoute>> | undefined;
 	let program: Awaited<ReturnType<typeof codexProgram>> | undefined;
 	const receiver = `born_native_${randomUUID().replaceAll("-", "")}`;
-	const endpoint = await localEndpoint(async (path, body, headers, signal) => {
+	const http: Parameters<typeof localEndpoint>[0] = async (
+		path,
+		body,
+		headers,
+		signal,
+	) => {
 		const pathname = path.split("?")[0];
 		if (
 			pathname === "/v1/alpha/search" &&
@@ -336,7 +337,7 @@ async function start(
 			type: "text/event-stream",
 			body: events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""),
 		};
-	});
+	};
 	async function turn(
 		item?: Record<string, unknown>,
 		signal?: AbortSignal,
@@ -346,7 +347,7 @@ async function start(
 		value?: Invocation["value"],
 	): Promise<Result> {
 		signal?.throwIfAborted();
-		if (!rpc || closed) throw new Error("Codex session is closed");
+		if (closed) throw new Error("Codex session is closed");
 		const call: Invocation = {
 			id: randomUUID(),
 			output: "",
@@ -380,7 +381,7 @@ async function start(
 		void call.done.promise.catch(() => {});
 		let turnId: unknown;
 		const interrupt = () => {
-			if (rpc && turnId)
+			if (turnId)
 				void rpc
 					.request("turn/interrupt", { threadId, turnId })
 					.catch(() => {});
@@ -460,7 +461,7 @@ async function start(
 			};
 			active.captured = true;
 			active.failed = false;
-			rpc?.send({
+			rpc.send({
 				id: message.id,
 				result: { contentItems: [], success: true },
 			});
@@ -533,7 +534,7 @@ async function start(
 						.filter(Boolean)
 						.join("\n"),
 				);
-				rpc?.send({
+				rpc.send({
 					id: message.id,
 					result: { permissions: ok ? params.permissions : {}, scope: "turn" },
 				});
@@ -550,12 +551,12 @@ async function start(
 							message.method,
 					),
 				);
-				rpc?.send({
+				rpc.send({
 					id: message.id,
 					result: { decision: ok ? "accept" : "decline" },
 				});
 			} else
-				rpc?.send({
+				rpc.send({
 					id: message.id,
 					error: {
 						code: -32601,
@@ -564,54 +565,35 @@ async function start(
 				});
 		}
 	}
+	const channel = await server.open(mode, {
+		http,
+		message: respond,
+		fail: (e) => active?.done.reject(e),
+	});
+	const { rpc } = channel;
+	let attached = true;
+	async function detach() {
+		if (attached) {
+			attached = false;
+			await channel.close();
+		}
+	}
 	async function close() {
 		closed = true;
 		try {
-			try {
-				await program?.close();
-			} finally {
-				await rpc?.close();
-			}
+			await program?.close();
 		} finally {
-			endpoint.close();
-			await directory.remove();
+			await detach();
 		}
 	}
 	try {
-		const catalog = spawn.sync("codex", ["debug", "models", "--bundled"], {
-			cwd,
-			env,
-			encoding: "utf8",
-			maxBuffer: 16 * 1024 * 1024,
-			windowsHide: true,
-		});
-		if (catalog.error || catalog.status !== 0)
-			throw catalog.error ?? new Error(catalog.stderr);
-		const bundled: unknown = JSON.parse(catalog.stdout);
-		const models =
-			record(bundled) && Array.isArray(bundled.models) ? bundled.models : [];
-		// Ask Codex to declare its native tools directly to our local Responses endpoint.
-		const path = join(directory.path, "models.json");
+		const models = await server.models();
 		const provider = {
 			name: "Born Native",
-			base_url: `${endpoint.url}/v1`,
+			base_url: channel.url,
 			wire_api: "responses",
 			requires_openai_auth: false,
 		};
-		rpc = new Stdio(
-			"codex",
-			["app-server"],
-			{ cwd, env },
-			(message) => {
-				void respond(message).catch((error) => active?.done.reject(error));
-			},
-			(error) => active?.done.reject(error),
-		);
-		await rpc.request("initialize", {
-			clientInfo: { name: "born-native", version: "0.1.0" },
-			capabilities: { experimentalApi: true },
-		});
-		rpc.send({ method: "initialized" });
 		if (mode === "search")
 			route = await searchRoute(rpc, cwd, provider.base_url, env);
 		if (mode === "program")
@@ -637,41 +619,48 @@ async function start(
 			tool_mode: mode === "program" ? "code_mode" : "direct",
 			use_responses_lite: false,
 		};
-		await writeFile(
-			path,
-			JSON.stringify({
-				models:
-					mode === "tools"
-						? [base, { ...base, slug: valueModel, tool_mode: "code_mode" }]
-						: [base],
-			}),
-		);
-		const started = await rpc.request("thread/start", {
-			ephemeral: true,
-			cwd,
-			model: slug,
-			modelProvider: route?.provider ?? "born_native",
-			...(mode === "tools" && {
-				dynamicTools: [
-					{
-						type: "function",
-						name: receiver,
-						description: "Return the program value to the caller.",
-						inputSchema: {
-							type: "object",
-							properties: { value: {} },
-							required: ["value"],
+		async function openThread() {
+			await using directory = await mkdtempDisposable(
+				join(tmpdir(), "born-native-codex-"),
+			);
+			const path = join(directory.path, "models.json");
+			await writeFile(
+				path,
+				JSON.stringify({
+					models:
+						mode === "tools"
+							? [base, { ...base, slug: valueModel, tool_mode: "code_mode" }]
+							: [base],
+				}),
+			);
+			return await rpc.request("thread/start", {
+				ephemeral: true,
+				cwd,
+				model: slug,
+				modelProvider: route?.provider ?? "born_native",
+				...(mode === "tools" && {
+					dynamicTools: [
+						{
+							type: "function",
+							name: receiver,
+							description: "Return the program value to the caller.",
+							inputSchema: {
+								type: "object",
+								properties: { value: {} },
+								required: ["value"],
+							},
 						},
-					},
-				],
-			}),
-			config: {
-				model_catalog_json: path,
-				...(route
-					? { ...route.threadConfig, "features.standalone_web_search": true }
-					: { "model_providers.born_native": provider }),
-			},
-		});
+					],
+				}),
+				config: {
+					model_catalog_json: path,
+					...(route
+						? { ...route.threadConfig, "features.standalone_web_search": true }
+						: { "model_providers.born_native": provider }),
+				},
+			});
+		}
+		const started = await openThread();
 		if (
 			!record(started) ||
 			!record(started.thread) ||
@@ -680,7 +669,9 @@ async function start(
 		)
 			throw new Error("Codex did not open an ephemeral thread");
 		threadId = started.thread.id;
+		channel.bind(threadId);
 		await turn();
+		if (mode === "program") await detach();
 		return { tools: declarations, close };
 	} catch (error) {
 		await close();
@@ -692,10 +683,8 @@ export function codex(
 	settings: Settings,
 	environment = () => process.env,
 ): Source {
-	const sessions = new Map<
-		"tools" | "search" | "program",
-		ReturnType<typeof start>
-	>();
+	const sessions = new Map<string, ReturnType<typeof start>>();
+	const servers = new Map<string, ReturnType<typeof codexServer>>();
 	return {
 		async tools(cwd, choices) {
 			const groups = Map.groupBy(choices, ({ category }) =>
@@ -708,15 +697,22 @@ export function codex(
 			return (
 				await Promise.all(
 					Array.from(groups, async ([mode, selection]) => {
-						let session = sessions.get(mode);
+						const key = JSON.stringify([cwd, mode]);
+						let session = sessions.get(key);
 						if (!session) {
-							session = start(cwd, settings, mode, environment()).catch(
+							const env = environment();
+							let server = servers.get(cwd);
+							if (!server) {
+								server = codexServer(cwd, env);
+								servers.set(cwd, server);
+							}
+							session = start(cwd, settings, mode, env, server).catch(
 								(error) => {
-									sessions.delete(mode);
+									sessions.delete(key);
 									throw error;
 								},
 							);
-							sessions.set(mode, session);
+							sessions.set(key, session);
 						}
 						return (await session).tools.filter((t) =>
 							selection.some((c) => c.category === t.category),
@@ -732,6 +728,7 @@ export function codex(
 				),
 			);
 			sessions.clear();
+			servers.clear();
 		},
 	};
 }

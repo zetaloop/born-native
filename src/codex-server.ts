@@ -1,0 +1,135 @@
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { once } from "node:events";
+import { text } from "node:stream/consumers";
+import spawn from "cross-spawn";
+import { localEndpoint } from "./endpoint.ts";
+import { record } from "./settings.ts";
+import { Stdio } from "./stdio.ts";
+
+async function bundledModels(cwd: string, env: NodeJS.ProcessEnv) {
+	const child = spawn("codex", ["debug", "models", "--bundled"], {
+		cwd,
+		env,
+		windowsHide: true,
+	}) as ChildProcessWithoutNullStreams;
+	child.stdin.end();
+	const [[code], out, err] = await Promise.all([
+		once(child, "close"),
+		text(child.stdout),
+		text(child.stderr),
+	]);
+	if (code !== 0)
+		throw new Error(err || `Codex model discovery exited (${code})`);
+	const data = JSON.parse(out);
+	if (!Array.isArray(data.models))
+		throw new Error("Missing bundled Codex models");
+	return data.models as {
+		slug: string;
+		apply_patch_tool_type?: string;
+		shell_type?: string;
+	}[];
+}
+
+interface Channel {
+	http: Parameters<typeof localEndpoint>[0];
+	message(message: Record<string, unknown>): Promise<void>;
+	fail(error: unknown): void;
+}
+
+export function codexServer(cwd: string, env: NodeJS.ProcessEnv) {
+	const channels = new Map<string, Channel>(),
+		threads = new Map<string, Channel>();
+	let server: ReturnType<typeof connect> | undefined;
+	let models: ReturnType<typeof bundledModels> | undefined;
+	async function connect() {
+		let closing = false;
+		const endpoint = await localEndpoint((path, ...args) => {
+			const split = path.indexOf("/", 1),
+				channel = channels.get(path.slice(1, split));
+			if (!channel) throw new Error("Unknown Codex tool channel");
+			return channel.http(path.slice(split), ...args);
+		});
+		const rpc = new Stdio(
+			"codex",
+			["app-server"],
+			{ cwd, env },
+			(m) => {
+				const thread =
+					record(m.params) && typeof m.params.threadId === "string"
+						? threads.get(m.params.threadId)
+						: undefined;
+				if (thread) void thread.message(m).catch(thread.fail);
+				else if (m.id !== undefined)
+					rpc.send({
+						id: m.id,
+						error: {
+							code: -32601,
+							message: `Unsupported Codex request: ${m.method}`,
+						},
+					});
+			},
+			(error) => {
+				if (!closing) for (const c of channels.values()) c.fail(error);
+			},
+		);
+		try {
+			await rpc.request("initialize", {
+				clientInfo: { name: "born-native", version: "0.1.0" },
+				capabilities: { experimentalApi: true },
+			});
+			rpc.send({ method: "initialized" });
+			return {
+				rpc,
+				url: endpoint.url,
+				async close() {
+					closing = true;
+					try {
+						await rpc.close();
+					} finally {
+						endpoint.close();
+					}
+				},
+			};
+		} catch (e) {
+			endpoint.close();
+			await rpc.close();
+			throw e;
+		}
+	}
+	return {
+		models: () =>
+			(models ??= bundledModels(cwd, env).catch((e) => {
+				models = undefined;
+				throw e;
+			})),
+		async open(mode: string, channel: Channel) {
+			channels.set(mode, channel);
+			server ??= connect();
+			const pending = server;
+			const connection = await pending.catch((e) => {
+				channels.delete(mode);
+				if (server === pending) server = undefined;
+				throw e;
+			});
+			const { rpc, url } = connection;
+			let threadId: string | undefined;
+			return {
+				rpc,
+				url: `${url}/${mode}/v1`,
+				bind(id: string) {
+					threadId = id;
+					threads.set(id, channel);
+				},
+				async close() {
+					channels.delete(mode);
+					if (threadId) threads.delete(threadId);
+					if (!channels.size) {
+						server = undefined;
+						await connection.close();
+					} else if (threadId)
+						await rpc.request("thread/unsubscribe", { threadId });
+				},
+			};
+		},
+	};
+}
