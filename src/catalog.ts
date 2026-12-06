@@ -164,6 +164,8 @@ export async function catalogs(
 	pending?: Set<string>,
 ) {
 	const plan = selections(settings, provider);
+	let modelInfo: Promise<Awaited<ReturnType<ModelLookup>>> | undefined;
+	const lookup = model && (() => (modelInfo ??= Promise.resolve().then(model)));
 	return Promise.all(
 		Array.from(plan, async ([category, choices]) => {
 			const builtin = choices.filter((choice) => choice.source === "builtin");
@@ -183,7 +185,7 @@ export async function catalogs(
 									Object.hasOwn(sources, source) ? sources[source] : undefined,
 									cwd,
 									group,
-									model,
+									lookup,
 									normalize,
 								)
 							).selected;

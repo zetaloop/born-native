@@ -64,8 +64,12 @@ function start(
 			})
 			.catch(() => {});
 	});
+	let listing: Promise<unknown> | undefined;
 	async function list(lookup?: ModelLookup): Promise<NativeTool[]> {
-		const schemas = await rpc.request("tools/list", { program });
+		listing ??= rpc.request("tools/list", { program }).finally(() => {
+			listing = undefined;
+		});
+		const schemas = await listing;
 		if (!Array.isArray(schemas)) throw new Error("Invalid DSH tool catalog");
 		const model =
 			lookup && (program || schemas.some((t) => t.name === "read_image"))
