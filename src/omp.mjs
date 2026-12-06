@@ -9,6 +9,7 @@ import {
 	loadout,
 	searchHistory,
 } from "./catalog.ts";
+import { evalBindings } from "./omp-eval.mjs";
 import { toolRenderers } from "./omp-render.mjs";
 import { branchStore, ProgramTurns } from "./program.ts";
 import { readSettings } from "./settings.ts";
@@ -95,6 +96,7 @@ export default async function bornNative(omp) {
 	const changed = new Map(),
 		owned = new Map();
 	const restoreDocs = [];
+	let releaseEval;
 	const turns = new ProgramTurns();
 	let queue = Promise.resolve();
 	function programTools() {
@@ -264,12 +266,7 @@ export default async function bornNative(omp) {
 			}
 			for (const n of new Set([...enabled, ...plan.active]))
 				if (enabled.has(n) !== plan.active.has(n)) remember(n);
-			if (plan.tools.has("read")) {
-				// A source reader does not resolve this OMP session's help:// topics.
-				const docs = Object.assign(Object.create(toolSession), {
-					isToolActive: (name) =>
-						name !== "read" && toolSession.isToolActive(name),
-				});
+			if (!plan.active.has("read") || owned.has("read")) {
 				for (const name of ["eval", "write"]) {
 					if (
 						!plan.active.has(name) ||
@@ -279,8 +276,17 @@ export default async function bornNative(omp) {
 						continue;
 					const tool = registry.get(name);
 					const original = Object.getOwnPropertyDescriptor(tool, "description");
-					const view = await BUILTIN_TOOLS[name](docs);
-					const get = () => view.description;
+					const helper = name === "eval" && releaseEval?.readsTopics;
+					const view = await BUILTIN_TOOLS[name](
+						Object.assign(Object.create(toolSession), {
+							isToolActive: (n) =>
+								n === "read" ? !!helper : toolSession.isToolActive(n),
+						}),
+					);
+					const get = () =>
+						helper
+							? `${view.description}\nUse the eval read() helper for help:// topics.`
+							: view.description;
 					Object.defineProperty(tool, "description", {
 						configurable: true,
 						enumerable: true,
@@ -341,6 +347,8 @@ export default async function bornNative(omp) {
 		unsubscribe?.();
 		unsubscribe = undefined;
 		await queue.catch(() => {});
+		releaseEval?.close();
+		releaseEval = undefined;
 		if (session && (changed.size || owned.size)) {
 			const enabled = new Set(session.getEnabledToolNames()),
 				mounted = new Set(session.getMountedToolCommandNames());
@@ -364,6 +372,7 @@ export default async function bornNative(omp) {
 		registry = toolSession?.toolRegistry;
 		if (!registry)
 			throw new Error("OMP did not expose this session's tool registry");
+		releaseEval = evalBindings(session, toolSession);
 		const owner = createSources(settings, {
 			deliver({ kind, content, details }) {
 				if (sources === owner)
