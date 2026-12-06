@@ -139,8 +139,10 @@ export const programFor = (snapshot, groups, registered, slots) =>
 			nested: new Set(nested.keys()),
 			bind(call, run) {
 				let seq = 0;
+				const files = [];
 				return {
 					tools,
+					files,
 					async call(name, input, signal) {
 						const target = plan.tools.get(name);
 						const operation = snapshot
@@ -163,18 +165,24 @@ export const programFor = (snapshot, groups, registered, slots) =>
 							),
 							{ signal },
 						);
-						const content = r.content.map((b) => {
-							if (b.type === "text") return b;
+						const content = r.content.flatMap((b) => {
+							if (b.type === "text") return [b];
 							if (
 								b.type === "file" &&
 								(b.mime.startsWith("image/") || b.mime.startsWith("audio/")) &&
 								b.uri.startsWith(`data:${b.mime};base64,`)
 							)
-								return {
-									type: b.mime.startsWith("image/") ? "image" : "audio",
-									mimeType: b.mime,
-									data: b.uri.slice(b.uri.indexOf(",") + 1),
-								};
+								return [
+									{
+										type: b.mime.startsWith("image/") ? "image" : "audio",
+										mimeType: b.mime,
+										data: b.uri.slice(b.uri.indexOf(",") + 1),
+									},
+								];
+							if (b.type === "file") {
+								files.push(b);
+								return [];
+							}
 							throw new Error(`Unsupported OpenCode program result: ${b.type}`);
 						});
 						return { content, structuredContent: r.output };

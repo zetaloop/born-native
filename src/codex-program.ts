@@ -175,6 +175,7 @@ export async function codexProgram(
 	const pending = new Map<string, AbortController>(),
 		cancelled = new Set<string>();
 	const notifications = new Map<string, AbortController>();
+	const files = new Map<string, NonNullable<Program["files"]>>();
 	const events = host.stream(rpc.openSession, {
 		outputTruncation: OutputTruncation.SERVER,
 	});
@@ -383,6 +384,7 @@ export async function codexProgram(
 					})) {
 						if (event.case === "started") {
 							scope.cell = event.value.cellId;
+							if (program.files) files.set(scope.cell, program.files);
 							if (signal?.aborted) abort();
 						}
 						if (event.case === "outcome") outcome = event.value;
@@ -433,6 +435,10 @@ export async function codexProgram(
 			life.signal.throwIfAborted();
 			signal?.throwIfAborted();
 			if (!outcome) throw new Error(`No Codex result for ${name}`);
+			const collected = files.get(outcome.cellId);
+			if (collected && program?.files && program.files !== collected)
+				program.files.push(...collected.splice(0));
+			if (outcome.outcome.case !== "yielded") files.delete(outcome.cellId);
 			return result(
 				outcome,
 				(performance.now() - start) / 1000,
