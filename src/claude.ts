@@ -180,9 +180,8 @@ export function claude(
 			const result = new Map<string, NativeTool>();
 			const selected = shellSelection(choices, settings.shell, shells);
 			if (
-				choices.some(
-					(c) => c.category !== "shell" || (!c.name && !settings.shell),
-				)
+				choices.some((c) => c.category !== "shell") ||
+				!selected.requested.size
 			)
 				for (const t of (await connection(cwd)).tools) result.set(t.name, t);
 			for (const [name, shell] of selected.requested) {

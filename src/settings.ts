@@ -28,11 +28,16 @@ export function shellSelection(
 ) {
 	const shellChoices = choices.filter((c) => c.category === "shell");
 	const whole = shellChoices.some((c) => !c.name);
-	const preferred = whole
-		? preference
-			? names[preference]
-			: defaultName
-		: undefined;
+	const interpreters = Object.values(names);
+	const explicit = shellChoices.some(
+		(c) => c.name !== undefined && interpreters.includes(c.name),
+	);
+	const preferred =
+		whole && !explicit
+			? preference
+				? names[preference]
+				: defaultName
+			: undefined;
 	const requested = new Map<string, Shell | undefined>();
 	if (preferred) requested.set(preferred, preference);
 	for (const { name } of shellChoices) {
@@ -45,7 +50,6 @@ export function shellSelection(
 	return {
 		requested,
 		select<T extends { name: string; category: Category }>(available: T[]) {
-			const interpreters = Object.values(names);
 			if (
 				preferred &&
 				!available.some(
@@ -62,7 +66,8 @@ export function shellSelection(
 				(t) =>
 					t.category !== "shell" ||
 					requested.has(t.name) ||
-					(whole && (!preferred || !interpreters.includes(t.name))),
+					(whole &&
+						(!interpreters.includes(t.name) || (!preferred && !explicit))),
 			);
 		},
 	};
