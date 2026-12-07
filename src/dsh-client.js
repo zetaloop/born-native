@@ -4,9 +4,16 @@ window.__ModuleLoader__.load({
 		const { createElement: h, Fragment, useMemo } = require("react");
 		const ui = require("@deepseek-ai/dsh-client-ui-primitives");
 		const groups = {
-			bash: ["exec_command", "write_stdin", "Bash", "PowerShell"],
+			bash: [
+				"exec_command",
+				"write_stdin",
+				"Bash",
+				"PowerShell",
+				"TaskStop",
+				"wait",
+			],
 			read: ["Read", "view_image"],
-			edit: ["Edit", "Write", "NotebookEdit"],
+			edit: ["Edit", "Write", "NotebookEdit", "lsp"],
 			search: ["Glob", "Grep", "WebFetch", "WebSearch", "web_run"],
 		};
 		const icons = {

@@ -100,6 +100,10 @@ export function compactSummary(
 			return count(sources, "source") + (data.truncated ? " (truncated)" : "");
 	}
 	switch (name) {
+		case "wait":
+			if (Array.isArray(data.jobs) && data.jobs.length)
+				return count(data.jobs.length, "job");
+			break;
 		case "Read":
 			return lineRange(data.startLine, data.numLines, data.totalLines);
 		case "Write":
@@ -171,6 +175,12 @@ export function callSubject(
 	args: Record<string, unknown>,
 	cwd: string,
 ) {
+	if (name === "TaskStop") return text(args.task_id);
+	if (name === "wait" && args.cell_id != null) return `#${args.cell_id}`;
+	if (name === "lsp")
+		return [text(args.action), pathLabel(args.file, cwd)]
+			.filter(Boolean)
+			.join(" ");
 	if (name === "write_stdin")
 		return [
 			`#${args.session_id ?? "…"}`,
@@ -215,7 +225,7 @@ export function callNotes(
 	return [
 		pathLabel(args.workdir, cwd),
 		args.tty === true || args.pty === true ? "PTY" : "",
-		args.async === true ? "background" : "",
+		args.async === true || args.run_in_background === true ? "background" : "",
 		typeof args.yield_time_ms === "number"
 			? `yield ${args.yield_time_ms} ms`
 			: "",

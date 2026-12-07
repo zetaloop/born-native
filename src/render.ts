@@ -19,6 +19,7 @@ import { Container, Markdown, Text } from "@earendil-works/pi-tui";
 import { commandOutput } from "./codex-output.ts";
 import {
 	backgroundJob,
+	callSubject,
 	commandAction,
 	compactSummary,
 	fileChanges,
@@ -368,7 +369,8 @@ function renderers(name: string, cwd: string, source?: string): ToolRenderers {
 								: undefined,
 					};
 					const notes = [pathLabel(args.workdir, ctx.cwd)];
-					if (args.async === true) notes.push("background");
+					if (args.async === true || args.run_in_background === true)
+						notes.push("background");
 					if (args.pty === true) notes.push("PTY");
 					if (ctx.expanded && typeof args.description === "string")
 						notes.push(text(args.description));
@@ -579,6 +581,20 @@ function renderers(name: string, cwd: string, source?: string): ToolRenderers {
 						: new Markdown(output, 0, 0, getMarkdownTheme());
 				},
 			};
+		case "TaskStop":
+		case "wait":
+		case "lsp": {
+			return {
+				renderCall(raw, theme) {
+					return new Text(
+						title(name, callSubject(name, argumentsOf(raw), cwd), theme),
+						0,
+						0,
+					);
+				},
+				renderResult: builtIn(createGrepToolDefinition, cwd).renderResult,
+			};
+		}
 		case "job_list":
 		case "job_output":
 		case "job_kill": {
