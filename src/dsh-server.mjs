@@ -83,8 +83,9 @@ export function apply(ctx) {
 		let input;
 		let queue = Promise.resolve();
 		let current;
+		const contexts = new Map();
 		let previousQuestion;
-		let observed;
+		const observations = new Map();
 		ctx.llm.registerAdapter([modelSelection.provider], {
 			providerInfo: (id) => ({ id, name: id }),
 			providerRetryPolicy: () => undefined,
@@ -99,12 +100,13 @@ export function apply(ctx) {
 		});
 		ctx.on("session/event", (session, event) => {
 			if (
-				current &&
-				session === handle.agent.session &&
-				event.type === "job/registered" &&
-				event.data.toolCall?.callId === observed?.callId
-			)
-				observed.jobId = event.data.jobId;
+				session === handle?.agent.session &&
+				event.type === "job/registered"
+			) {
+				const params = contexts.get(event.data.toolCall?.callId);
+				if (params?.observe)
+					observations.set(event.data.jobId, { token: params.token, total: 0 });
+			}
 		});
 		const decisions = new Map();
 		const notices = new Map();
@@ -128,7 +130,8 @@ export function apply(ctx) {
 			notices.clear();
 		});
 		ctx.on("approval/request", async (req, next) => {
-			if (!current || req.agent !== handle?.agent) return next();
+			const request = contexts.get(req.callId);
+			if (!request || req.agent !== handle?.agent) return next();
 			const id = randomUUID();
 			const pending = Promise.withResolvers();
 			decisions.set(id, pending);
@@ -141,9 +144,9 @@ export function apply(ctx) {
 					id,
 					method: "approval",
 					params: {
-						token: current.token,
+						token: request.token,
 						reason: req.reason,
-						command: current.arguments.command,
+						command: request.arguments.command,
 					},
 				});
 				return await pending.promise;
@@ -225,32 +228,42 @@ export function apply(ctx) {
 									transport
 										? [transport]
 										: ctx.tools.definitions(agent, toolSet)
-								).flatMap(({ name, description, parameters, output }) => {
-									const category = transport
-										? "codemode"
-										: categories.get(name);
-									return category
-										? [
-												{
-													name,
-													description,
-													parameters,
-													outputSchema: output.schema,
-													category,
-												},
-											]
-										: [];
-								});
-							if (
-								!categories.has(params.name) &&
-								transport?.name !== params.name
-							)
-								throw new Error(`Unknown tool: ${params.name}`);
-							const tool =
-								transport ?? ctx.tools.get(params.name, agent, toolSet);
-							if (!tool) throw new Error(`Unavailable tool: ${params.name}`);
+								).flatMap(
+									({
+										name,
+										description,
+										parameters,
+										output,
+										isConcurrencySafe,
+									}) => {
+										const category = transport
+											? "codemode"
+											: categories.get(name);
+										return category
+											? [
+													{
+														name,
+														description,
+														parameters,
+														outputSchema: output.schema,
+														parallel: !!isConcurrencySafe,
+														category,
+													},
+												]
+											: [];
+									},
+								);
+							const resolve = (name) => {
+								const tool =
+									transport?.name === name
+										? transport
+										: categories.has(name) &&
+											ctx.tools.get(name, agent, toolSet);
+								if (!tool) throw new Error(`Unavailable tool: ${name}`);
+								return tool;
+							};
 							if (method === "tools/project") {
-								const { output } = tool;
+								const { output } = resolve(params.name);
 								return {
 									content: await contentBlocks(
 										output.render(params.arguments, params.value),
@@ -262,17 +275,18 @@ export function apply(ctx) {
 									),
 								};
 							}
-							if (method !== "tools/call")
+							if (method !== "tools/call" && method !== "tools/batch")
 								throw new Error(`Unknown method: ${method}`);
-							if (params.name === "job_output" && notices.size)
+							const entries =
+								method === "tools/batch" ? params.calls : [params];
+							const tools = entries.map((p) => resolve(p.name));
+							if (entries.some((p) => p.name === "job_output") && notices.size)
 								await Promise.all(
 									Array.from(notices.values(), (n) => n.promise),
 								);
 							agent.session.append("turn/start", { turn: id });
-							current = params;
-							const callId = `born-native-${id}`;
-							if (params.observe && categories.get(params.name) === "shell")
-								observed = { callId, total: 0 };
+							current = entries.find((p) => p.model) ?? entries[0];
+							for (const p of entries) contexts.set(p.token, p);
 							if (
 								params.name === "web_search" &&
 								previousQuestion !== params.question
@@ -294,76 +308,82 @@ export function apply(ctx) {
 									agent,
 									toolSet,
 									signal,
-									calls: [
-										{
-											type: "tool-call",
-											id: callId,
-											name: params.name,
-											arguments: JSON.stringify(params.arguments),
-										},
-									],
+									calls: entries.map((p) => ({
+										type: "tool-call",
+										id: p.token,
+										name: p.name,
+										arguments: JSON.stringify(p.arguments),
+									})),
 								}),
 							);
-							const { result } = batch.results[0];
-							const { value } = result;
-							const meta = displayMeta(
-								tool,
-								params.arguments,
-								result,
-								params.display,
-							);
-							const details = meta && { ...meta };
-							let structuredContent =
-								params.structured === false ? undefined : value;
-							const shared = {};
-							if (structuredContent && details)
-								for (const [key, field] of Object.entries(details)) {
-									const from = key === "answer" ? "content" : key;
-									if (
-										((field && typeof field === "object") ||
-											key === "answer") &&
-										isDeepStrictEqual(field, structuredContent[from])
-									) {
-										shared[key] = from;
-										delete details[key];
+							const replies = await Promise.all(
+								batch.results.map(async ({ result }, index) => {
+									const params = entries[index],
+										tool = tools[index];
+									const { value } = result;
+									const meta = displayMeta(
+										tool,
+										params.arguments,
+										result,
+										params.display,
+									);
+									const details = meta && { ...meta };
+									let structuredContent =
+										params.structured === false ? undefined : value;
+									const shared = {};
+									if (structuredContent && details)
+										for (const [key, field] of Object.entries(details)) {
+											const from = key === "answer" ? "content" : key;
+											if (
+												((field && typeof field === "object") ||
+													key === "answer") &&
+												isDeepStrictEqual(field, structuredContent[from])
+											) {
+												shared[key] = from;
+												delete details[key];
+											}
+										}
+									const written =
+										params.name === "write" &&
+										typeof params.arguments.content === "string" &&
+										structuredContent?.after === params.arguments.content;
+									if (written) {
+										const { after, ...rest } = structuredContent;
+										structuredContent = rest;
 									}
-								}
-							const written =
-								params.name === "write" &&
-								typeof params.arguments.content === "string" &&
-								structuredContent?.after === params.arguments.content;
-							if (written) {
-								const { after, ...rest } = structuredContent;
-								structuredContent = rest;
-							}
-							return {
-								content: await contentBlocks(
-									[
-										...result.content,
-										...batch.additionalContexts.flatMap(
-											(message) => message.content,
+									return {
+										content: await contentBlocks(
+											[
+												...result.content,
+												...(result.additionalContexts ?? []).flatMap(
+													(message) => message.content,
+												),
+											],
+											signal,
 										),
-									],
-									signal,
-								),
-								isError:
-									result.isError ||
-									(categories.get(params.name) === "shell" &&
-										value?.kind === "foreground" &&
-										(value.timedOut === true ||
-											value.aborted === true ||
-											typeof value.signal === "string" ||
-											(typeof value.exitCode === "number" &&
-												value.exitCode !== 0))),
-								structuredContent,
-								details,
-								...(!params.display && result.error && { error: result.error }),
-								...(written && { written }),
-								...(Object.keys(shared).length && { shared }),
-							};
+										isError:
+											result.isError ||
+											(categories.get(params.name) === "shell" &&
+												value?.kind === "foreground" &&
+												(value.timedOut === true ||
+													value.aborted === true ||
+													typeof value.signal === "string" ||
+													(typeof value.exitCode === "number" &&
+														value.exitCode !== 0))),
+										structuredContent,
+										details,
+										...(!params.display &&
+											result.error && { error: result.error }),
+										...(written && { written }),
+										...(Object.keys(shared).length && { shared }),
+									};
+								}),
+							);
+							return method === "tools/batch" ? replies : replies[0];
 						} finally {
 							if (current) {
-								observed = undefined;
+								observations.clear();
+								contexts.clear();
 								current = undefined;
 								agent.session.append("turn/end", {
 									turn: id,
@@ -415,10 +435,10 @@ export function apply(ctx) {
 				});
 				const jobs = ctx.get("jobs");
 				jobs?.events.subscribe({ owner: handle.agent.id }, (event) => {
+					const observed = observations.get(event.id);
 					if (
-						!current ||
 						event.type !== "output" ||
-						event.id !== observed?.jobId ||
+						!observed ||
 						event.total === observed.total
 					)
 						return;
@@ -436,7 +456,7 @@ export function apply(ctx) {
 					send({
 						method: "output",
 						params: {
-							token: current.token,
+							token: observed.token,
 							text:
 								out +
 								(err

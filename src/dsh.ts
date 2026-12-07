@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { batch } from "./batch.ts";
 import { ProgramCalls, programTools } from "./program.ts";
 import { record, type Settings, shellSelection } from "./settings.ts";
 import type {
@@ -82,6 +83,11 @@ function start(
 			})
 			.catch(() => {});
 	});
+	const together = batch(async (calls: Record<string, unknown>[], signal) => {
+		const results = await rpc.request("tools/batch", { calls }, signal);
+		if (!Array.isArray(results)) throw new Error("Invalid DSH tool batch");
+		return results;
+	});
 	let listing: Promise<unknown> | undefined;
 	async function list(lookup?: ModelLookup): Promise<NativeTool[]> {
 		listing ??= rpc.request("tools/list", { program }).finally(() => {
@@ -143,26 +149,28 @@ function start(
 						if (context?.confirm) prompts.set(token, context.confirm);
 						if (context?.update) updates.set(token, context.update);
 						try {
-							const result = await rpc.request(
-								"tools/call",
-								{
-									name: tool.name,
-									arguments: args,
-									token,
-									program,
-									...(context?.program && {
-										tools: programTools(context.program.tools),
-									}),
-									display: context?.display,
-									structured: context?.structured,
-									...((program || tool.name === "read_image") && { model }),
-									...(context?.update && { observe: true }),
-									...(tool.name === "web_search" && {
-										question: context?.userText?.(),
-									}),
-								},
-								signal,
-							);
+							const params = {
+								name: tool.name,
+								arguments: args,
+								token,
+								program,
+								...(context?.program && {
+									tools: programTools(context.program.tools),
+								}),
+								display: context?.display,
+								structured: context?.structured,
+								...((program || tool.name === "read_image") && { model }),
+								...(context?.update && { observe: true }),
+								...(tool.name === "web_search" && {
+									question: context?.userText?.(),
+								}),
+							};
+							const parallel =
+								tool.parallel && !program && tool.name !== "web_search";
+							if (!parallel) void together.flush();
+							const result = parallel
+								? await together(params, signal)
+								: await rpc.request("tools/call", params, signal);
 							if (!record(result) || !Array.isArray(result.content))
 								throw new Error(`DSH returned no result for ${tool.name}`);
 							const { written, shared, ...value } = result;
