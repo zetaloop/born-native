@@ -194,10 +194,7 @@ function definition(
             },
           },
         }),
-        ...(ctx.hasUI && {
-          confirm: (title: string, message: string) =>
-            ctx.ui.confirm(title, message, signal ? { signal } : undefined),
-        }),
+
         userText() {
           const entry = ctx.sessionManager
             .getBranch()

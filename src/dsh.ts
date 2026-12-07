@@ -185,9 +185,10 @@ function start(
 }
 export function dsh(
   settings: Settings,
-  permissionMode?: string,
+  permissionMode = "danger-full-access",
   environment = () => process.env,
   deliver?: Deliver,
+  writableRoots: string[] = [],
 ): Source {
   const sessions = new Map<string, ReturnType<typeof start>>();
   const jobs = new Map<string, Map<string, NativeTool[]>>();
@@ -202,7 +203,14 @@ export function dsh(
       let session = sessions.get(key);
       if (!session || session.disconnected()) {
         if (session) void session.close().catch(() => {});
-        session = start(cwd, profiles, permissionMode, environment(), program, deliver);
+        session = start(
+          cwd,
+          profiles,
+          permissionMode,
+          { ...environment(), BORN_NATIVE_WRITABLE_ROOTS: JSON.stringify(writableRoots) },
+          program,
+          deliver,
+        );
         sessions.set(key, session);
       }
       const tools = await session

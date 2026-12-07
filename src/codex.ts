@@ -57,6 +57,8 @@ async function start(
   env: NodeJS.ProcessEnv,
   server: ReturnType<typeof codexServer>,
   handles: ReturnType<CodexHandles["session"]>,
+  permissionMode: string,
+  writableRoots: string[],
 ) {
   let calls: Invocation[] = [];
   let completion: PromiseWithResolvers<void> | undefined;
@@ -384,6 +386,12 @@ async function start(
         });
       const started = await rpc.request("turn/start", {
         threadId,
+        sandboxPolicy:
+          permissionMode === "danger-full-access"
+            ? { type: "dangerFullAccess" }
+            : permissionMode === "read-only"
+              ? { type: "readOnly", networkAccess: true }
+              : { type: "workspaceWrite", writableRoots, networkAccess: true },
         ...(mode === "tools" && { model: value ? valueModel : slug }),
         input: [
           {
@@ -658,6 +666,8 @@ async function start(
       );
       return await rpc.request("thread/start", {
         ephemeral: true,
+        approvalPolicy: permissionMode === "danger-full-access" ? "never" : "on-request",
+        sandbox: permissionMode,
         ...(mode === "tools" && { experimentalRawEvents: true }),
         cwd,
         model: slug,
@@ -704,7 +714,12 @@ async function start(
   }
 }
 
-export function codex(settings: Settings, environment = () => process.env): Source {
+export function codex(
+  settings: Settings,
+  environment = () => process.env,
+  permissionMode = "danger-full-access",
+  writableRoots: string[] = [],
+): Source {
   const sessions = new Map<string, ReturnType<typeof start>>();
   const servers = new Map<string, ReturnType<typeof codexServer>>();
   const handles = new Map<string, CodexHandles>();
@@ -736,7 +751,16 @@ export function codex(settings: Settings, environment = () => process.env): Sour
                 ids = new CodexHandles();
                 handles.set(key, ids);
               }
-              session = start(cwd, settings, mode, env, server, ids.session()).catch((error) => {
+              session = start(
+                cwd,
+                settings,
+                mode,
+                env,
+                server,
+                ids.session(),
+                permissionMode,
+                writableRoots,
+              ).catch((error) => {
                 sessions.delete(key);
                 throw error;
               });

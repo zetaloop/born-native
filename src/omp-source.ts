@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 import { ProgramCalls, programCatalog, programTools } from "./program.ts";
 import { record, type Settings, shellSelection } from "./settings.ts";
 import type {
-  Confirm,
   ConsumerModel,
   Content,
   Deliver,
@@ -18,8 +17,7 @@ import { paired } from "./stdio.ts";
 
 async function start(cwd: string, env: NodeJS.ProcessEnv, deliver: Deliver | undefined) {
   const programs = new ProgramCalls();
-  const updates = new Map<string, Update>(),
-    confirmations = new Map<string, Confirm>();
+  const updates = new Map<string, Update>();
   const worker = fileURLToPath(new URL("../src/omp-worker.mjs", import.meta.url));
   const rpc = await paired(
     "omp",
@@ -46,13 +44,6 @@ async function start(cwd: string, env: NodeJS.ProcessEnv, deliver: Deliver | und
       }
       if (m.method === "output" && record(p.result) && Array.isArray(p.result.content))
         updates.get(String(p.token))?.(p.result as unknown as Result);
-      if (m.method === "approval") {
-        const confirm = confirmations.get(String(p.token));
-        void Promise.resolve(confirm?.("Oh My Pi approval", String(p.text)))
-          .then(Boolean, () => false)
-          .then((approved) => rpc.send({ method: "decision", id: m.id, params: { approved } }))
-          .catch(() => {});
-      }
     },
   );
   void rpc.closed.then(() => programs.close());
@@ -105,7 +96,7 @@ async function start(cwd: string, env: NodeJS.ProcessEnv, deliver: Deliver | und
             });
           let background = false;
           if (context?.update) updates.set(token, context.update);
-          if (context?.confirm) confirmations.set(token, context.confirm);
+
           try {
             const r = await rpc.request(
               "tools/call",
@@ -116,7 +107,7 @@ async function start(cwd: string, env: NodeJS.ProcessEnv, deliver: Deliver | und
                 ...(program && { tools: programTools(program.tools) }),
                 model,
                 observe: !!context?.update,
-                confirm: !!context?.confirm,
+
                 structured: context?.programValue || context?.display === "rows",
               },
               signal,
@@ -153,7 +144,6 @@ async function start(cwd: string, env: NodeJS.ProcessEnv, deliver: Deliver | und
           } finally {
             if (!background) programs.scopes.delete(token);
             updates.delete(token);
-            confirmations.delete(token);
           }
         },
       }));

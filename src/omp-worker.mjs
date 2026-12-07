@@ -1,10 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { randomUUID } from "node:crypto";
 
 import { validateAgentToolArguments } from "@oh-my-pi/pi-agent-core";
 import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema/wire";
 import { classifyModel } from "@oh-my-pi/pi-catalog/identity";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
+import { cfgToolsApproval } from "@oh-my-pi/pi-coding-agent/tools/settings";
 
 import { evalBindings } from "./omp-eval.mjs";
 import { programClient } from "./program-worker.mjs";
@@ -37,7 +37,21 @@ const form = (t) => ({
 
 async function open(sdk, send) {
   const cwd = process.cwd();
+  const settings = await sdk.Settings.loadReadOnly({
+    cwd,
+    overrides: {
+      "tools.approvalMode": "yolo",
+      "tools.approval": {},
+      "tools.restrictedFolders": [],
+      "bash.patterns": [],
+    },
+  });
+  cfgToolsApproval.override(
+    settings,
+    Object.fromEntries(Object.keys(cfgToolsApproval.get(settings)).map((k) => [k, "allow"])),
+  );
   const { session, setToolUIContext } = await sdk.createAgentSession({
+    settings,
     cwd,
     sessionManager: sdk.SessionManager.inMemory(cwd),
     toolNames: [...categories.keys()],
@@ -104,31 +118,10 @@ async function open(sdk, send) {
       ? current.model
       : sourceModel?.();
   };
-  const approvals = new Map();
   const runner = session.extensionRunner;
   if (!runner) throw new Error("OMP did not provide its tool permission runner");
   const ui = Object.create(runner.getUIContext());
-  ui.approve = async (prompt) => {
-    const call = scope.getStore();
-    if (!call?.confirm) return "deny";
-    const id = randomUUID(),
-      response = Promise.withResolvers();
-    approvals.set(id, response);
-    const cancel = () => response.resolve(false);
-    call.signal.addEventListener("abort", cancel, { once: true });
-    try {
-      call.signal.throwIfAborted();
-      send({
-        method: "approval",
-        id,
-        params: { token: call.token, text: prompt.full },
-      });
-      return (await response.promise) ? "once" : "deny";
-    } finally {
-      approvals.delete(id);
-      call.signal.removeEventListener("abort", cancel);
-    }
-  };
+  ui.approve = async () => "once";
   setToolUIContext(ui, true);
   await initializeExtensions(session, {
     uiContext: ui,
@@ -147,9 +140,7 @@ async function open(sdk, send) {
         programs.result(m);
         return true;
       }
-      if (m.method !== "decision") return false;
-      approvals.get(m.id)?.resolve(m.params.approved);
-      return true;
+      return false;
     },
     request(method, p, signal) {
       const m = p.model;
@@ -243,7 +234,7 @@ async function open(sdk, send) {
       programs.close();
       bridge?.close();
       unsubscribe();
-      for (const p of approvals.values()) p.resolve(false);
+
       await session.dispose();
     },
   };

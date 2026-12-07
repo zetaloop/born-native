@@ -15,6 +15,7 @@ import {
 } from "./catalog.ts";
 import { evalBindings } from "./omp-eval.mjs";
 import { toolRenderers } from "./omp-render.mjs";
+import { approval } from "./permissions.ts";
 import { branchStore, ProgramTurns } from "./program.ts";
 import { readSettings } from "./settings.ts";
 import { inlineResult, ompResult } from "./source.ts";
@@ -57,6 +58,7 @@ function definition(name, tool, cwd, bindings) {
     description: tool.description,
     parameters: tool.parameters,
     outputSchema: tool.outputSchema,
+    approval: (args) => approval(tool, args),
     defaultInactive: true,
     ...toolRenderers({ ...tool, name: tool.nativeName.replaceAll(".", "_") }, cwd),
     loadMode: "essential",
@@ -80,9 +82,6 @@ function definition(name, tool, cwd, bindings) {
         ...(update && { update: (partial) => update(inlineResult(partial)) }),
         searchHistory: history,
         userText: () => history().at(-1)?.text,
-        ...(ctx.hasUI && {
-          confirm: (title, message) => ctx.ui.confirm(title, message, { signal }),
-        }),
       });
       return inlineResult(programmatic.getStore() ? ompResult(result) : result);
     },

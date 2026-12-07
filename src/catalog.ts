@@ -13,19 +13,21 @@ export type SelectedTool = NativeTool & { source: string; nativeName: string };
 export function createSources(
   settings: Settings,
   {
-    permissionMode,
+    permissionMode = "danger-full-access",
+    writableRoots = [],
     environment,
     deliver,
   }: {
     permissionMode?: string;
+    writableRoots?: string[];
     environment?: () => NodeJS.ProcessEnv;
     deliver?: Deliver;
   } = {},
 ) {
   return {
-    codex: reconnect(codex(settings, environment)),
+    codex: reconnect(codex(settings, environment, permissionMode, writableRoots)),
     claude: reconnect(claude(settings, environment, deliver)),
-    dsh: reconnect(dsh(settings, permissionMode, environment, deliver)),
+    dsh: reconnect(dsh(settings, permissionMode, environment, deliver, writableRoots)),
     pi: reconnect(pi(settings, environment)),
     omp: reconnect(omp(settings, environment, deliver)),
   };

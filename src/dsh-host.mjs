@@ -11,6 +11,7 @@ import {
   searchHistory,
 } from "./catalog.ts";
 import { presentation } from "./dsh-display.mjs";
+import { approval } from "./permissions.ts";
 import { applyStore, ProgramTurns, programCatalog } from "./program.ts";
 import { readSettings } from "./settings.ts";
 import { mcpContent } from "./source.ts";
@@ -240,6 +241,24 @@ function attach(ctx, service, config) {
       async call(args, exec) {
         const tool = routes.get(exec.toolSet)?.get(name);
         if (!tool) throw new Error(`Tool ${name} is unavailable for this step`);
+        const confirm = async (title, message) =>
+          (await ctx.get("approval")?.request({
+            agent: exec.agent,
+            callId: exec.callId,
+            toolName: name,
+            reason: `${title}\n${message}`,
+            signal: exec.signal,
+          })) === "allowed-once";
+        const mode = ctx.get("sandboxPolicy")?.resolve({ session: exec.agent.session }).mode;
+        if (
+          !replacements.has(exec) &&
+          mode !== "danger-full-access" &&
+          tool.source !== "codex" &&
+          tool.source !== "dsh" &&
+          approval(tool, args) !== "read" &&
+          !(await confirm(name, "This tool executes outside the session's file sandbox."))
+        )
+          throw new Error(`Permission denied for ${name}`);
         const history = () =>
           searchHistory(
             exec.agent.session
@@ -254,14 +273,7 @@ function attach(ctx, service, config) {
               }),
               searchHistory: history,
               userText: () => history().at(-1)?.text,
-              confirm: async (title, message) =>
-                (await ctx.get("approval")?.request({
-                  agent: exec.agent,
-                  callId: exec.callId,
-                  toolName: name,
-                  reason: `${title}\n${message}`,
-                  signal: exec.signal,
-                })) === "allowed-once",
+              confirm,
             });
         const meta = presentation(tool, args, result, cwd);
         // DSH programs receive a foreground process value even for a nonzero exit.
@@ -429,17 +441,22 @@ function attach(ctx, service, config) {
     const directory = ctx.get("workingDirectory");
     if (!directory) throw new Error("DSH has no working directory service");
     const cwd = await directory.ensure(agent, signal);
-    const mode = ctx.get("sandboxPolicy")?.resolve({ session: agent.session }).mode;
+    const policy = ctx.get("sandboxPolicy")?.resolve({ session: agent.session });
+    const mode = policy?.mode;
+    const writableRoots = policy
+      ? [policy.workspaceRoot, ...(policy.additionalWritableRoots ?? [])]
+      : [];
     let sessions = agents.get(agent);
     if (!sessions) {
       sessions = new Map();
       agents.set(agent, sessions);
     }
-    const key = JSON.stringify([cwd, mode]);
+    const key = JSON.stringify([cwd, mode, writableRoots]);
     if (!sessions.has(key))
       sessions.set(key, {
         sources: createSources(config, {
           permissionMode: mode,
+          writableRoots,
           environment: scrubbedParentEnv,
           deliver: (notice) => deliver(agent, notice),
         }),

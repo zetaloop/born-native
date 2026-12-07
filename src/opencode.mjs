@@ -294,12 +294,6 @@ export default {
                       ...(program && { program }),
                       searchHistory: () => request?.history ?? [],
                       userText: () => request?.history?.at(-1)?.text,
-                      confirm: async (title, message) => {
-                        await Effect.runPromise(access({ title, message, input: args }), {
-                          signal,
-                        });
-                        return true;
-                      },
                       update: (partial) => {
                         void Effect.runPromise(
                           call.progress({
