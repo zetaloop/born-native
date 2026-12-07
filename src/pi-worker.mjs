@@ -80,6 +80,23 @@ function open(send) {
   }
   const code = codeMode();
   tools.set(code.name, { ...code, category: "codemode" });
+  async function shellTool(shell) {
+    if (!shells.has(shell)) {
+      const shellPath =
+        shell === "zsh"
+          ? (
+              await promisify(execFile)(
+                process.platform === "win32" ? "where.exe" : "which",
+                ["zsh"],
+                { encoding: "utf8", windowsHide: true },
+              )
+            ).stdout.split(/\r?\n/)[0]
+          : undefined;
+      shells.set(shell, createBashToolDefinition(cwd, { ...bashOptions, shellPath }));
+    }
+    return shells.get(shell);
+  }
+
   return {
     receive(m) {
       if (m.method !== "nested/result") return false;
@@ -89,6 +106,7 @@ function open(send) {
     close: () => programs.close(),
     async request(method, params, signal) {
       if (method === "tools/list") {
+        if (params.shell) await shellTool(params.shell);
         return [...tools.values()].map(
           ({
             name,
@@ -133,22 +151,7 @@ function open(send) {
       if (method !== "tools/call") throw new Error(`Unknown method: ${method}`);
       let tool = tools.get(params.name);
       if (!tool) throw new Error(`Unknown Pi tool: ${params.name}`);
-      if (tool.name === "bash" && params.shell) {
-        if (!shells.has(params.shell)) {
-          const shellPath =
-            params.shell === "zsh"
-              ? (
-                  await promisify(execFile)(
-                    process.platform === "win32" ? "where.exe" : "which",
-                    ["zsh"],
-                    { encoding: "utf8", windowsHide: true },
-                  )
-                ).stdout.split(/\r?\n/)[0]
-              : undefined;
-          shells.set(params.shell, createBashToolDefinition(cwd, { ...bashOptions, shellPath }));
-        }
-        tool = shells.get(params.shell);
-      }
+      if (tool.name === "bash" && params.shell) tool = shells.get(params.shell);
       const args = tool.prepareArguments ? tool.prepareArguments(params.args) : params.args;
       const ctx = { cwd, model: params.model };
       let writes;

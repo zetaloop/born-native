@@ -8,7 +8,7 @@ import { paired, type Stdio } from "./stdio.ts";
 
 export function pi(settings: Settings, environment = () => process.env): Source {
   const workers = new Map<string, Promise<Stdio>>();
-  const catalogs = new WeakMap<Stdio, Promise<unknown>>();
+  const catalogs = new WeakMap<Stdio, Map<string | undefined, Promise<unknown>>>();
   const updates = new Map<string, Update>();
   const programs = new ProgramCalls();
   const selection = (choices: Parameters<typeof shellSelection>[0]) =>
@@ -35,6 +35,7 @@ export function pi(settings: Settings, environment = () => process.env): Source 
   }
   return {
     shells: selection,
+    channel: (category) => (category === "shell" ? "shell" : "tools"),
     async tools(cwd, choices, model) {
       let worker = workers.get(cwd);
       if (worker && (await worker).disconnected && workers.get(cwd) === worker) workers.delete(cwd);
@@ -47,17 +48,23 @@ export function pi(settings: Settings, environment = () => process.env): Source 
         workers.set(cwd, worker);
       }
       const rpc = await worker;
-      let catalog = catalogs.get(rpc);
+      const shells = selection(choices);
+      const shell = shells.requested.get("bash");
+      let cache = catalogs.get(rpc);
+      if (!cache) {
+        cache = new Map();
+        catalogs.set(rpc, cache);
+      }
+      let catalog = cache.get(shell);
       if (!catalog) {
-        catalog = rpc.request("tools/list", {}).catch((error) => {
-          catalogs.delete(rpc);
+        catalog = rpc.request("tools/list", { shell }).catch((error) => {
+          cache.delete(shell);
           throw error;
         });
-        catalogs.set(rpc, catalog);
+        cache.set(shell, catalog);
       }
       const specs = await catalog;
       if (!Array.isArray(specs)) throw new Error("Invalid Pi tool catalog");
-      const shells = selection(choices);
       return specs.map((t): NativeTool => ({
         ...t,
         disconnected: () => rpc.disconnected,
