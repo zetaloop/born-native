@@ -1,244 +1,224 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+
 import {
-	createBashToolDefinition,
-	createCodemodeExtension,
-	createEditToolDefinition,
-	createFindToolDefinition,
-	createGrepToolDefinition,
-	createLsToolDefinition,
-	createPowerShellToolDefinition,
-	createReadToolDefinition,
-	createWriteToolDefinition,
-	getAgentDir,
-	ModelRegistry,
-	ModelRuntime,
-	ProjectTrustStore,
-	SettingsManager,
+  createBashToolDefinition,
+  createCodemodeExtension,
+  createEditToolDefinition,
+  createFindToolDefinition,
+  createGrepToolDefinition,
+  createLsToolDefinition,
+  createPowerShellToolDefinition,
+  createReadToolDefinition,
+  createWriteToolDefinition,
+  getAgentDir,
+  ModelRegistry,
+  ModelRuntime,
+  ProjectTrustStore,
+  SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+
 import { programClient } from "./program-worker.mjs";
 import { serve } from "./worker.mjs";
 
 function open(send) {
-	const cwd = process.cwd(),
-		dir = getAgentDir();
-	const settings = SettingsManager.create(cwd, dir, { projectTrusted: false });
-	settings.setProjectTrusted(
-		new ProjectTrustStore(dir).get(cwd) ??
-			settings.getDefaultProjectTrust() === "always",
-	);
-	const bashOptions = {
-		exposeSessionEnvironment: false,
-		commandPrefix: settings.getShellCommandPrefix(),
-	};
-	const tools = new Map(
-		[
-			[
-				"edit",
-				[
-					createReadToolDefinition(cwd, {
-						autoResizeImages: settings.getImageAutoResize(),
-					}),
-					createWriteToolDefinition(cwd),
-					createEditToolDefinition(cwd),
-				],
-			],
-			[
-				"grep",
-				[
-					createGrepToolDefinition(cwd),
-					createFindToolDefinition(cwd),
-					createLsToolDefinition(cwd),
-				],
-			],
-			[
-				"shell",
-				[
-					createBashToolDefinition(cwd, {
-						...bashOptions,
-						shellPath: settings.getShellPath(),
-					}),
-					createPowerShellToolDefinition(cwd, {
-						exposeSessionEnvironment: false,
-					}),
-				],
-			],
-		].flatMap(([category, defs]) =>
-			defs.map((t) => [t.name, { category, ...t }]),
-		),
-	);
-	const shells = new Map();
-	const programs = programClient(send),
-		store = new Map();
-	let models;
-	function codeMode(catalog = [], appendEntry, mode) {
-		let code;
-		createCodemodeExtension({ mode })({
-			registerTool: (t) => {
-				code = t;
-			},
-			getAllTools: () => catalog,
-			getSettings: () => settings.getSettings(),
-			appendEntry,
-		});
-		return code;
-	}
-	const code = codeMode();
-	tools.set(code.name, { ...code, category: "codemode" });
-	return {
-		receive(m) {
-			if (m.method !== "nested/result") return false;
-			programs.result(m);
-			return true;
-		},
-		close: () => programs.close(),
-		async request(method, params, signal) {
-			if (method === "tools/list") {
-				return [...tools.values()].map(
-					({
-						name,
-						category,
-						description,
-						parameters,
-						outputSchema,
-						constrainedSampling,
-						promptSnippet,
-						promptGuidelines,
-					}) => ({
-						name,
-						category,
-						description,
-						parameters,
-						outputSchema,
-						promptSnippet,
-						promptGuidelines,
-						grammar:
-							constrainedSampling?.type === "grammar"
-								? constrainedSampling.variants.openai_lark
-								: undefined,
-					}),
-				);
-			}
-			if (method === "tools/describe") {
-				const all = params.tools,
-					byName = new Map(all.map((t) => [t.name, t])),
-					direct = new Set(params.direct);
-				const tool = codeMode(all, undefined, direct.size ? "on" : "only");
-				const loadout = {
-					declared: all.filter((t) => direct.has(t.name)),
-					callable: all,
-					registered: all,
-					getExposure: (name) =>
-						byName.get(name)?.exposure ??
-						(direct.has(name) ? "direct" : "codemode"),
-					getNamespace: (name) => byName.get(name)?.namespace,
-					getPromptGuidelines: (name) =>
-						byName.get(name)?.promptGuidelines ?? [],
-				};
-				return tool.prepareLoadout(loadout).descriptions;
-			}
-			if (method !== "tools/call") throw new Error(`Unknown method: ${method}`);
-			let tool = tools.get(params.name);
-			if (!tool) throw new Error(`Unknown Pi tool: ${params.name}`);
-			if (tool.name === "bash" && params.shell) {
-				if (!shells.has(params.shell)) {
-					const shellPath =
-						params.shell === "zsh"
-							? (
-									await promisify(execFile)(
-										process.platform === "win32" ? "where.exe" : "which",
-										["zsh"],
-										{ encoding: "utf8", windowsHide: true },
-									)
-								).stdout.split(/\r?\n/)[0]
-							: undefined;
-					shells.set(
-						params.shell,
-						createBashToolDefinition(cwd, { ...bashOptions, shellPath }),
-					);
-				}
-				tool = shells.get(params.shell);
-			}
-			const args = tool.prepareArguments
-				? tool.prepareArguments(params.args)
-				: params.args;
-			const ctx = { cwd, model: params.model };
-			let writes;
-			if (tool.category === "codemode") {
-				tool = codeMode(params.tools, (_type, changes) => {
-					if (params.store) writes = changes;
-					else {
-						for (const key of changes.delete) store.delete(key);
-						for (const [key, v] of Object.entries(changes.set))
-							store.set(key, v);
-					}
-				});
-				models ??= ModelRuntime.create().then(
-					(runtime) => new ModelRegistry(runtime),
-				);
-				ctx.modelRegistry = await models;
-				ctx.sessionManager = {
-					getSessionId: () => params.sessionId,
-					getBranch: () => [
-						{
-							type: "custom",
-							customType: "codemode-store",
-							data: {
-								set: params.store ?? Object.fromEntries(store),
-								delete: [],
-							},
-						},
-					],
-				};
-				ctx.tools = params.tools;
-				let sequence = 0;
-				ctx.executeTool = async (name, args, { signal }) => {
-					const id = `${params.token}/${++sequence}`;
-					try {
-						const result = await programs.call(
-							params.token,
-							name,
-							args,
-							signal,
-						);
-						return {
-							toolCall: { id, name },
-							isError: !!result.isError,
-							result,
-						};
-					} catch (e) {
-						return {
-							toolCall: { id, name },
-							isError: true,
-							result: { content: [{ type: "text", text: e.message }] },
-						};
-					}
-				};
-			}
-			const result = await tool.execute(
-				params.token,
-				args,
-				signal,
-				params.observe
-					? (r) =>
-							send({
-								method: "update",
-								params: { token: params.token, result: r },
-							})
-					: undefined,
-				ctx,
-			);
-			return {
-				...(params.structured === false
-					? {
-							content: result.content,
-							details: result.details,
-							isError: result.isError,
-						}
-					: result),
-				...(writes && { writes }),
-			};
-		},
-	};
+  const cwd = process.cwd(),
+    dir = getAgentDir();
+  const settings = SettingsManager.create(cwd, dir, { projectTrusted: false });
+  settings.setProjectTrusted(
+    new ProjectTrustStore(dir).get(cwd) ?? settings.getDefaultProjectTrust() === "always",
+  );
+  const bashOptions = {
+    exposeSessionEnvironment: false,
+    commandPrefix: settings.getShellCommandPrefix(),
+  };
+  const tools = new Map(
+    [
+      [
+        "edit",
+        [
+          createReadToolDefinition(cwd, {
+            autoResizeImages: settings.getImageAutoResize(),
+          }),
+          createWriteToolDefinition(cwd),
+          createEditToolDefinition(cwd),
+        ],
+      ],
+      [
+        "grep",
+        [createGrepToolDefinition(cwd), createFindToolDefinition(cwd), createLsToolDefinition(cwd)],
+      ],
+      [
+        "shell",
+        [
+          createBashToolDefinition(cwd, {
+            ...bashOptions,
+            shellPath: settings.getShellPath(),
+          }),
+          createPowerShellToolDefinition(cwd, {
+            exposeSessionEnvironment: false,
+          }),
+        ],
+      ],
+    ].flatMap(([category, defs]) => defs.map((t) => [t.name, { category, ...t }])),
+  );
+  const shells = new Map();
+  const programs = programClient(send),
+    store = new Map();
+  let models;
+  function codeMode(catalog = [], appendEntry, mode) {
+    let code;
+    createCodemodeExtension({ mode })({
+      registerTool: (t) => {
+        code = t;
+      },
+      getAllTools: () => catalog,
+      getSettings: () => settings.getSettings(),
+      appendEntry,
+    });
+    return code;
+  }
+  const code = codeMode();
+  tools.set(code.name, { ...code, category: "codemode" });
+  return {
+    receive(m) {
+      if (m.method !== "nested/result") return false;
+      programs.result(m);
+      return true;
+    },
+    close: () => programs.close(),
+    async request(method, params, signal) {
+      if (method === "tools/list") {
+        return [...tools.values()].map(
+          ({
+            name,
+            category,
+            description,
+            parameters,
+            outputSchema,
+            constrainedSampling,
+            promptSnippet,
+            promptGuidelines,
+          }) => ({
+            name,
+            category,
+            description,
+            parameters,
+            outputSchema,
+            promptSnippet,
+            promptGuidelines,
+            grammar:
+              constrainedSampling?.type === "grammar"
+                ? constrainedSampling.variants.openai_lark
+                : undefined,
+          }),
+        );
+      }
+      if (method === "tools/describe") {
+        const all = params.tools,
+          byName = new Map(all.map((t) => [t.name, t])),
+          direct = new Set(params.direct);
+        const tool = codeMode(all, undefined, direct.size ? "on" : "only");
+        const loadout = {
+          declared: all.filter((t) => direct.has(t.name)),
+          callable: all,
+          registered: all,
+          getExposure: (name) =>
+            byName.get(name)?.exposure ?? (direct.has(name) ? "direct" : "codemode"),
+          getNamespace: (name) => byName.get(name)?.namespace,
+          getPromptGuidelines: (name) => byName.get(name)?.promptGuidelines ?? [],
+        };
+        return tool.prepareLoadout(loadout).descriptions;
+      }
+      if (method !== "tools/call") throw new Error(`Unknown method: ${method}`);
+      let tool = tools.get(params.name);
+      if (!tool) throw new Error(`Unknown Pi tool: ${params.name}`);
+      if (tool.name === "bash" && params.shell) {
+        if (!shells.has(params.shell)) {
+          const shellPath =
+            params.shell === "zsh"
+              ? (
+                  await promisify(execFile)(
+                    process.platform === "win32" ? "where.exe" : "which",
+                    ["zsh"],
+                    { encoding: "utf8", windowsHide: true },
+                  )
+                ).stdout.split(/\r?\n/)[0]
+              : undefined;
+          shells.set(params.shell, createBashToolDefinition(cwd, { ...bashOptions, shellPath }));
+        }
+        tool = shells.get(params.shell);
+      }
+      const args = tool.prepareArguments ? tool.prepareArguments(params.args) : params.args;
+      const ctx = { cwd, model: params.model };
+      let writes;
+      if (tool.category === "codemode") {
+        tool = codeMode(params.tools, (_type, changes) => {
+          if (params.store) writes = changes;
+          else {
+            for (const key of changes.delete) store.delete(key);
+            for (const [key, v] of Object.entries(changes.set)) store.set(key, v);
+          }
+        });
+        models ??= ModelRuntime.create().then((runtime) => new ModelRegistry(runtime));
+        ctx.modelRegistry = await models;
+        ctx.sessionManager = {
+          getSessionId: () => params.sessionId,
+          getBranch: () => [
+            {
+              type: "custom",
+              customType: "codemode-store",
+              data: {
+                set: params.store ?? Object.fromEntries(store),
+                delete: [],
+              },
+            },
+          ],
+        };
+        ctx.tools = params.tools;
+        let sequence = 0;
+        ctx.executeTool = async (name, args, { signal }) => {
+          const id = `${params.token}/${++sequence}`;
+          try {
+            const result = await programs.call(params.token, name, args, signal);
+            return {
+              toolCall: { id, name },
+              isError: !!result.isError,
+              result,
+            };
+          } catch (e) {
+            return {
+              toolCall: { id, name },
+              isError: true,
+              result: { content: [{ type: "text", text: e.message }] },
+            };
+          }
+        };
+      }
+      const result = await tool.execute(
+        params.token,
+        args,
+        signal,
+        params.observe
+          ? (r) =>
+              send({
+                method: "update",
+                params: { token: params.token, result: r },
+              })
+          : undefined,
+        ctx,
+      );
+      return {
+        ...(params.structured === false
+          ? {
+              content: result.content,
+              details: result.details,
+              isError: result.isError,
+            }
+          : result),
+        ...(writes && { writes }),
+      };
+    },
+  };
 }
 export default () => serve(open);

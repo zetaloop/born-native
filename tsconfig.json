@@ -1,15 +1,15 @@
 {
-	"compilerOptions": {
-		"module": "NodeNext",
-		"target": "ESNext",
-		"allowImportingTsExtensions": true,
-		"noEmit": true,
-		"strict": true,
-		"noUncheckedIndexedAccess": true,
-		"exactOptionalPropertyTypes": true,
-		"verbatimModuleSyntax": true,
-		"skipLibCheck": true,
-		"types": ["node"]
-	},
-	"include": ["src"]
+  "compilerOptions": {
+    "module": "NodeNext",
+    "target": "ESNext",
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "include": ["src"]
 }

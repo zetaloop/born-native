@@ -1,11 +1,11 @@
 {
-	"extends": "./tsconfig.json",
-	"compilerOptions": {
-		"allowJs": true,
-		"noEmit": false,
-		"rewriteRelativeImportExtensions": true,
-		"rootDir": "src",
-		"outDir": "dist"
-	},
-	"include": ["src/dsh-host.mjs"]
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "allowJs": true,
+    "noEmit": false,
+    "rewriteRelativeImportExtensions": true,
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "include": ["src/dsh-host.mjs"]
 }

@@ -1,77 +1,77 @@
 {
-	"name": "@zetaloop/born-native",
-	"version": "0.1.0",
-	"description": "The tools your model was built to use, in the harness you choose.",
-	"type": "module",
-	"main": "./dist/dsh-host.mjs",
-	"exports": {
-		".": "./dist/dsh-host.mjs",
-		"./server": "./src/opencode.mjs",
-		"./client": "./src/dsh-client.js"
-	},
-	"license": "MIT",
-	"engines": {
-		"node": ">=24.5.0"
-	},
-	"repository": "github:zetaloop/born-native",
-	"keywords": [
-		"pi-package"
-	],
-	"files": [
-		"src",
-		"dist",
-		"cordis.patch.yml"
-	],
-	"pi": {
-		"extensions": [
-			"./src/index.ts"
-		]
-	},
-	"omp": {
-		"extensions": [
-			"./src/omp.mjs"
-		]
-	},
-	"scripts": {
-		"protocol": "node --use-env-proxy scripts/protocol.mjs",
-		"build": "pnpm protocol && tsc -p tsconfig.build.json",
-		"prepack": "pnpm build",
-		"format": "biome check --write .",
-		"check": "biome check --error-on-warnings . && pnpm protocol --if-missing && tsc --noEmit"
-	},
-	"dsh": {
-		"bundle": {
-			"patch": "./cordis.patch.yml"
-		},
-		"client": {
-			"platform": "web",
-			"inject": [
-				"@deepseek-ai/dsh-client-ui-tool"
-			]
-		}
-	},
-	"peerDependencies": {
-		"@earendil-works/pi-coding-agent": "*",
-		"@earendil-works/pi-tui": "*"
-	},
-	"devDependencies": {
-		"@bufbuild/protoc-gen-es": "^2.17.0",
-		"@earendil-works/pi-coding-agent": "^1.8.0",
-		"@earendil-works/pi-tui": "^1.8.0",
-		"@types/node": "^26.6.11",
-		"typescript": "^7.0.2"
-	},
-	"dependencies": {
-		"@bufbuild/protobuf": "^2.17.0",
-		"@earendil-works/pi-mcp": "^1.8.0",
-		"cross-spawn": "^8.0.0"
-	},
-	"peerDependenciesMeta": {
-		"@earendil-works/pi-coding-agent": {
-			"optional": true
-		},
-		"@earendil-works/pi-tui": {
-			"optional": true
-		}
-	}
+  "name": "@zetaloop/born-native",
+  "version": "0.1.0",
+  "description": "The tools your model was built to use, in the harness you choose.",
+  "keywords": [
+    "pi-package"
+  ],
+  "license": "MIT",
+  "repository": "github:zetaloop/born-native",
+  "files": [
+    "src",
+    "dist",
+    "cordis.patch.yml"
+  ],
+  "type": "module",
+  "main": "./dist/dsh-host.mjs",
+  "exports": {
+    ".": "./dist/dsh-host.mjs",
+    "./server": "./src/opencode.mjs",
+    "./client": "./src/dsh-client.js"
+  },
+  "scripts": {
+    "build": "pnpm protocol && tsc -p tsconfig.build.json",
+    "check": "oxfmt --check && oxlint --deny-warnings && pnpm protocol --if-missing && tsc --noEmit",
+    "format": "oxlint --fix --deny-warnings && oxfmt",
+    "prepack": "pnpm build",
+    "protocol": "node --use-env-proxy scripts/protocol.mjs"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "^2.17.0",
+    "@earendil-works/pi-mcp": "^1.8.0",
+    "cross-spawn": "^8.0.0"
+  },
+  "devDependencies": {
+    "@bufbuild/protoc-gen-es": "^2.17.0",
+    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@earendil-works/pi-tui": "^1.8.0",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "@earendil-works/pi-tui": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=24.5.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-tool"
+      ]
+    }
+  },
+  "omp": {
+    "extensions": [
+      "./src/omp.mjs"
+    ]
+  },
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  }
 }

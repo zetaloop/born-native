@@ -4,11 +4,11 @@ const prefix = "born-native/explicit/";
 const binding = "__born_native_tool_name";
 const names = ["read", "write"];
 const prelude = {
-	name: "born-native-tools",
-	documentation: "",
-	exports: [binding],
-	// OMP restores its owned globals immediately after syncing preludes. Substitute once, then restore the writable descriptor.
-	javascript: `globalThis.${binding} = name => ${JSON.stringify(prefix)} + name;
+  name: "born-native-tools",
+  documentation: "",
+  exports: [binding],
+  // OMP restores its owned globals immediately after syncing preludes. Substitute once, then restore the writable descriptor.
+  javascript: `globalThis.${binding} = name => ${JSON.stringify(prefix)} + name;
 (() => {
 	const marker = Symbol.for("born-native/explicit");
 	const descriptor = Object.getOwnPropertyDescriptor(globalThis, "tool");
@@ -26,7 +26,7 @@ const prelude = {
 		set(value) { Object.defineProperty(globalThis, "tool", {...descriptor, value: value === native ? explicit : value}); }
 	});
 })();`,
-	python: `def ${binding}(name):
+  python: `def ${binding}(name):
     return ${JSON.stringify(prefix)} + name
 def _bind_session_tool(cls):
     if getattr(cls, "_born_native_bound", False):
@@ -44,56 +44,48 @@ del _bind_session_tool`,
 };
 
 const views = new Map(),
-	restore = [];
+  restore = [];
 function enable() {
-	if (restore.length) return;
-	for (const backend of [jsBackend, pythonBackend]) {
-		const execute = backend.execute;
-		const bound = function (code, options) {
-			const session = views.get(options.session)?.();
-			return execute.call(
-				this,
-				code,
-				session ? { ...options, session } : options,
-			);
-		};
-		backend.execute = bound;
-		restore.push(() => {
-			if (backend.execute === bound) backend.execute = execute;
-		});
-	}
+  if (restore.length) return;
+  for (const backend of [jsBackend, pythonBackend]) {
+    const execute = backend.execute;
+    const bound = function (code, options) {
+      const session = views.get(options.session)?.();
+      return execute.call(this, code, session ? { ...options, session } : options);
+    };
+    backend.execute = bound;
+    restore.push(() => {
+      if (backend.execute === bound) backend.execute = execute;
+    });
+  }
 }
 
 export function evalBindings(session, base, external) {
-	const tool = session.getToolByName("eval");
-	if (!session.hasBuiltInTool("eval") || tool?.session !== base) return;
-	const resources = new Map(
-		names.flatMap((name) => {
-			const def =
-				session.hasBuiltInTool(name) && session.getToolForEvalBridge(name);
-			return def ? [[name, def]] : [];
-		}),
-	);
-	if (!resources.size && !external) return;
-	enable();
-	views.set(base, () => {
-		const lookup = external?.() ?? ((name) => base.getToolForEvalBridge(name));
-		const scope = Object.create(base);
-		scope.getEvalPreludes = () => [
-			...(base.getEvalPreludes?.() ?? []),
-			prelude,
-		];
-		scope.getToolForEvalBridge = (name) =>
-			name.startsWith(prefix)
-				? lookup(name.slice(prefix.length))
-				: (resources.get(name) ?? lookup(name));
-		return scope;
-	});
-	return {
-		readsTopics: resources.has("read"),
-		close() {
-			views.delete(base);
-			if (!views.size) for (const undo of restore.splice(0)) undo();
-		},
-	};
+  const tool = session.getToolByName("eval");
+  if (!session.hasBuiltInTool("eval") || tool?.session !== base) return;
+  const resources = new Map(
+    names.flatMap((name) => {
+      const def = session.hasBuiltInTool(name) && session.getToolForEvalBridge(name);
+      return def ? [[name, def]] : [];
+    }),
+  );
+  if (!resources.size && !external) return;
+  enable();
+  views.set(base, () => {
+    const lookup = external?.() ?? ((name) => base.getToolForEvalBridge(name));
+    const scope = Object.create(base);
+    scope.getEvalPreludes = () => [...(base.getEvalPreludes?.() ?? []), prelude];
+    scope.getToolForEvalBridge = (name) =>
+      name.startsWith(prefix)
+        ? lookup(name.slice(prefix.length))
+        : (resources.get(name) ?? lookup(name));
+    return scope;
+  });
+  return {
+    readsTopics: resources.has("read"),
+    close() {
+      views.delete(base);
+      if (!views.size) for (const undo of restore.splice(0)) undo();
+    },
+  };
 }

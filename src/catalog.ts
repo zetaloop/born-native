@@ -5,305 +5,252 @@ import { omp } from "./omp-source.ts";
 import { pi } from "./pi-source.ts";
 import { programValue } from "./program.ts";
 import { reconnect } from "./reconnect.ts";
-import {
-	type Category,
-	type Choice,
-	record,
-	type Settings,
-	selections,
-} from "./settings.ts";
-import type {
-	ConversationText,
-	Deliver,
-	ModelLookup,
-	NativeTool,
-	Source,
-} from "./source.ts";
+import { type Category, type Choice, record, type Settings, selections } from "./settings.ts";
+import type { ConversationText, Deliver, ModelLookup, NativeTool, Source } from "./source.ts";
 
 export type SelectedTool = NativeTool & { source: string; nativeName: string };
 
 export function createSources(
-	settings: Settings,
-	{
-		permissionMode,
-		environment,
-		deliver,
-	}: {
-		permissionMode?: string;
-		environment?: () => NodeJS.ProcessEnv;
-		deliver?: Deliver;
-	} = {},
+  settings: Settings,
+  {
+    permissionMode,
+    environment,
+    deliver,
+  }: {
+    permissionMode?: string;
+    environment?: () => NodeJS.ProcessEnv;
+    deliver?: Deliver;
+  } = {},
 ) {
-	return {
-		codex: reconnect(codex(settings, environment)),
-		claude: reconnect(claude(settings, environment, deliver)),
-		dsh: reconnect(dsh(settings, permissionMode, environment, deliver)),
-		pi: reconnect(pi(settings, environment)),
-		omp: reconnect(omp(settings, environment, deliver)),
-	};
+  return {
+    codex: reconnect(codex(settings, environment)),
+    claude: reconnect(claude(settings, environment, deliver)),
+    dsh: reconnect(dsh(settings, permissionMode, environment, deliver)),
+    pi: reconnect(pi(settings, environment)),
+    omp: reconnect(omp(settings, environment, deliver)),
+  };
 }
 
 function selectTools(
-	source: string,
-	available: NativeTool[],
-	choices: Choice[],
-	normalize = (name: string) => name,
+  source: string,
+  available: NativeTool[],
+  choices: Choice[],
+  normalize = (name: string) => name,
 ) {
-	const selected = new Set<NativeTool>();
-	const aliases = new Map<string, string>();
-	for (const { category, name, alias } of choices) {
-		const found = available.filter(
-			(tool) => tool.category === category && (!name || tool.name === name),
-		);
-		if (!found.length)
-			throw new Error(
-				`${source} offers no ${name ?? category} tool in this session`,
-			);
-		for (const tool of found) selected.add(tool);
-		if (name && alias) {
-			const previous = aliases.get(name);
-			if (previous && previous !== alias)
-				throw new Error(
-					`Conflicting aliases for ${source}/${name}: ${previous}, ${alias}`,
-				);
-			aliases.set(name, alias);
-		}
-	}
-	return Array.from(selected, (tool): SelectedTool => {
-		const nativeName = tool.name,
-			name = normalize(
-				aliases.get(nativeName) ?? nativeName.replaceAll(".", "_"),
-			);
-		return {
-			...tool,
-			source,
-			name,
-			nativeName,
-			async call(args, signal, context) {
-				const scope = programValue.getStore();
-				if (
-					scope?.source !== source ||
-					scope.name !== name ||
-					tool.category === "codemode"
-				)
-					return tool.call(args, signal, context);
-				const result = await tool.call(args, signal, {
-					...context,
-					programValue: true,
-				});
-				scope.encoded = true;
-				return result;
-			},
-		};
-	});
+  const selected = new Set<NativeTool>();
+  const aliases = new Map<string, string>();
+  for (const { category, name, alias } of choices) {
+    const found = available.filter(
+      (tool) => tool.category === category && (!name || tool.name === name),
+    );
+    if (!found.length)
+      throw new Error(`${source} offers no ${name ?? category} tool in this session`);
+    for (const tool of found) selected.add(tool);
+    if (name && alias) {
+      const previous = aliases.get(name);
+      if (previous && previous !== alias)
+        throw new Error(`Conflicting aliases for ${source}/${name}: ${previous}, ${alias}`);
+      aliases.set(name, alias);
+    }
+  }
+  return Array.from(selected, (tool): SelectedTool => {
+    const nativeName = tool.name,
+      name = normalize(aliases.get(nativeName) ?? nativeName.replaceAll(".", "_"));
+    return {
+      ...tool,
+      source,
+      name,
+      nativeName,
+      async call(args, signal, context) {
+        const scope = programValue.getStore();
+        if (scope?.source !== source || scope.name !== name || tool.category === "codemode")
+          return tool.call(args, signal, context);
+        const result = await tool.call(args, signal, {
+          ...context,
+          programValue: true,
+        });
+        scope.encoded = true;
+        return result;
+      },
+    };
+  });
 }
 
 /** Resolve references against the tools admitted together, including names normalized by the host. */
 export function linkedTools(selected: ReadonlyMap<string, SelectedTool>) {
-	const linked = new Map(selected);
-	for (const tools of Map.groupBy(
-		selected.values(),
-		(t) => t.source,
-	).values()) {
-		const names = new Map(
-			tools
-				.filter((t) => t.nativeName !== t.name)
-				.map((t) => [t.nativeName, t.name]),
-		);
-		if (!names.size) continue;
-		const references = (s: string) =>
-			s.replace(
-				/(?<=`)[\w.-]+(?=`|\()|(?<=\btools\.)[\w-]+|(?<=\b(?:[Uu]se|[Cc]all|[Ii]nvoke) )[A-Z][\w.-]*|\b[\w.-]+(?= tools?\b)/g,
-				(ref) => names.get(ref) ?? ref,
-			);
-		for (const tool of tools) {
-			const description = references(tool.description);
-			const describe = tool.describe;
-			linked.set(tool.name, {
-				...tool,
-				description,
-				...(tool.promptSnippet && {
-					promptSnippet: references(tool.promptSnippet),
-				}),
-				...(tool.promptGuidelines && {
-					promptGuidelines: tool.promptGuidelines.map(references),
-				}),
-				...(describe && {
-					async describe(catalog, direct) {
-						const guides = await describe(catalog, direct);
-						return Object.fromEntries(
-							Object.entries(guides).map(([key, value]) => [
-								names.get(key) ?? key,
-								references(value),
-							]),
-						);
-					},
-				}),
-			});
-		}
-	}
-	return linked;
+  const linked = new Map(selected);
+  for (const tools of Map.groupBy(selected.values(), (t) => t.source).values()) {
+    const names = new Map(
+      tools.filter((t) => t.nativeName !== t.name).map((t) => [t.nativeName, t.name]),
+    );
+    if (!names.size) continue;
+    const references = (s: string) =>
+      s.replace(
+        /(?<=`)[\w.-]+(?=`|\()|(?<=\btools\.)[\w-]+|(?<=\b(?:[Uu]se|[Cc]all|[Ii]nvoke) )[A-Z][\w.-]*|\b[\w.-]+(?= tools?\b)/g,
+        (ref) => names.get(ref) ?? ref,
+      );
+    for (const tool of tools) {
+      const description = references(tool.description);
+      const describe = tool.describe;
+      linked.set(tool.name, {
+        ...tool,
+        description,
+        ...(tool.promptSnippet && {
+          promptSnippet: references(tool.promptSnippet),
+        }),
+        ...(tool.promptGuidelines && {
+          promptGuidelines: tool.promptGuidelines.map(references),
+        }),
+        ...(describe && {
+          async describe(catalog, direct) {
+            const guides = await describe(catalog, direct);
+            return Object.fromEntries(
+              Object.entries(guides).map(([key, value]) => [
+                names.get(key) ?? key,
+                references(value),
+              ]),
+            );
+          },
+        }),
+      });
+    }
+  }
+  return linked;
 }
 
 export async function catalogs(
-	settings: Settings,
-	provider: string | undefined,
-	sources: Record<string, Source>,
-	cwd: string,
-	model?: ModelLookup,
-	normalize?: (name: string) => string,
-	pending?: Set<string>,
+  settings: Settings,
+  provider: string | undefined,
+  sources: Record<string, Source>,
+  cwd: string,
+  model?: ModelLookup,
+  normalize?: (name: string) => string,
+  pending?: Set<string>,
 ) {
-	const plan = selections(settings, provider);
-	let modelInfo: Promise<Awaited<ReturnType<ModelLookup>>> | undefined;
-	const lookup = model && (() => (modelInfo ??= Promise.resolve().then(model)));
-	const choicesBySource = Map.groupBy(
-		[...plan.values()].flat(),
-		(c) => c.source,
-	);
-	const listings = new Map<string, Promise<NativeTool[]>>();
-	function available(source: string, category: Category) {
-		const adapter = Object.hasOwn(sources, source) && sources[source];
-		if (!adapter) throw new Error(`Unknown tool source: ${source}`);
-		const channel = adapter.channel?.(category);
-		const key = JSON.stringify([source, channel]);
-		let tools = listings.get(key);
-		if (!tools) {
-			const choices = choicesBySource.get(source) ?? [];
-			tools = adapter.tools(
-				cwd,
-				choices.filter((c) => adapter.channel?.(c.category) === channel),
-				lookup,
-			);
-			listings.set(key, tools);
-		}
-		return tools;
-	}
-	return Promise.all(
-		Array.from(plan, async ([category, choices]) => {
-			const builtin = choices.filter((choice) => choice.source === "builtin");
-			try {
-				const groups = Map.groupBy(
-					choices.filter((c) => c.source !== "builtin"),
-					(c) => c.source,
-				);
-				const selected = await Promise.all(
-					Array.from(groups, async ([source, group]) => {
-						const label = `${source}/${category}`;
-						pending?.add(label);
-						try {
-							const tools = await available(source, category);
-							const shells =
-								category === "shell" && sources[source]?.shells?.(group);
-							return selectTools(
-								source,
-								shells ? shells.select(tools) : tools,
-								group,
-								normalize,
-							);
-						} finally {
-							pending?.delete(label);
-						}
-					}),
-				);
-				return { category, builtin, tools: selected.flat() };
-			} catch (error) {
-				return { category, builtin, tools: [], error: String(error) };
-			}
-		}),
-	);
+  const plan = selections(settings, provider);
+  let modelInfo: Promise<Awaited<ReturnType<ModelLookup>>> | undefined;
+  const lookup = model && (() => (modelInfo ??= Promise.resolve().then(model)));
+  const choicesBySource = Map.groupBy([...plan.values()].flat(), (c) => c.source);
+  const listings = new Map<string, Promise<NativeTool[]>>();
+  function available(source: string, category: Category) {
+    const adapter = Object.hasOwn(sources, source) && sources[source];
+    if (!adapter) throw new Error(`Unknown tool source: ${source}`);
+    const channel = adapter.channel?.(category);
+    const key = JSON.stringify([source, channel]);
+    let tools = listings.get(key);
+    if (!tools) {
+      const choices = choicesBySource.get(source) ?? [];
+      tools = adapter.tools(
+        cwd,
+        choices.filter((c) => adapter.channel?.(c.category) === channel),
+        lookup,
+      );
+      listings.set(key, tools);
+    }
+    return tools;
+  }
+  return Promise.all(
+    Array.from(plan, async ([category, choices]) => {
+      const builtin = choices.filter((choice) => choice.source === "builtin");
+      try {
+        const groups = Map.groupBy(
+          choices.filter((c) => c.source !== "builtin"),
+          (c) => c.source,
+        );
+        const selected = await Promise.all(
+          Array.from(groups, async ([source, group]) => {
+            const label = `${source}/${category}`;
+            pending?.add(label);
+            try {
+              const tools = await available(source, category);
+              const shells = category === "shell" && sources[source]?.shells?.(group);
+              return selectTools(source, shells ? shells.select(tools) : tools, group, normalize);
+            } finally {
+              pending?.delete(label);
+            }
+          }),
+        );
+        return { category, builtin, tools: selected.flat() };
+      } catch (error) {
+        return { category, builtin, tools: [], error: String(error) };
+      }
+    }),
+  );
 }
 
 export function needsDiscovery(groups: Awaited<ReturnType<typeof catalogs>>) {
-	return groups.some((g) => g.error || g.tools.some((t) => t.disconnected?.()));
+  return groups.some((g) => g.error || g.tools.some((t) => t.disconnected?.()));
 }
 
 /** Registered names map to a category only for the host's own tools. */
 export function loadout(
-	groups: Awaited<ReturnType<typeof catalogs>>,
-	registered: ReadonlyMap<string, Category | undefined>,
-	enabled: ReadonlySet<string>,
-	admitted?: ReadonlySet<string>,
+  groups: Awaited<ReturnType<typeof catalogs>>,
+  registered: ReadonlyMap<string, Category | undefined>,
+  enabled: ReadonlySet<string>,
+  admitted?: ReadonlySet<string>,
 ) {
-	const tools = new Map<string, SelectedTool>(),
-		active = new Set(enabled),
-		errors: string[] = [];
-	const candidates = [];
-	const counts = new Map<string, number>();
-	for (const group of groups) {
-		const keep = new Set<string>();
-		let error = group.error;
-		for (const { name } of group.builtin) {
-			if (name) {
-				if (
-					registered.get(name) !== group.category ||
-					(admitted && !admitted.has(name))
-				)
-					error = `No built-in ${group.category} tool named ${name}`;
-				keep.add(name);
-			} else
-				for (const n of enabled)
-					if (registered.get(n) === group.category) keep.add(n);
-		}
-		for (const { name } of group.tools) {
-			if (
-				registered.has(name) &&
-				(registered.get(name) !== group.category || keep.has(name))
-			)
-				error = `Tool name ${name} is already registered`;
-			if (admitted && !admitted.has(name))
-				error = `${name} is unavailable in this tool scope`;
-		}
-		if (error) {
-			errors.push(error);
-			continue;
-		}
-		candidates.push({ group, keep });
-		for (const { name } of group.tools)
-			counts.set(name, (counts.get(name) ?? 0) + 1);
-	}
-	for (const { group, keep } of candidates) {
-		const duplicate = group.tools.find((t) => counts.get(t.name) !== 1);
-		if (duplicate) {
-			errors.push(`Conflicting tool name ${duplicate.name}`);
-			continue;
-		}
-		for (const name of enabled)
-			if (registered.get(name) === group.category && !keep.has(name))
-				active.delete(name);
-		for (const name of keep) active.add(name);
-		for (const t of group.tools) {
-			tools.set(t.name, t);
-			active.add(t.name);
-		}
-	}
-	return { tools, active, errors };
+  const tools = new Map<string, SelectedTool>(),
+    active = new Set(enabled),
+    errors: string[] = [];
+  const candidates = [];
+  const counts = new Map<string, number>();
+  for (const group of groups) {
+    const keep = new Set<string>();
+    let error = group.error;
+    for (const { name } of group.builtin) {
+      if (name) {
+        if (registered.get(name) !== group.category || (admitted && !admitted.has(name)))
+          error = `No built-in ${group.category} tool named ${name}`;
+        keep.add(name);
+      } else for (const n of enabled) if (registered.get(n) === group.category) keep.add(n);
+    }
+    for (const { name } of group.tools) {
+      if (registered.has(name) && (registered.get(name) !== group.category || keep.has(name)))
+        error = `Tool name ${name} is already registered`;
+      if (admitted && !admitted.has(name)) error = `${name} is unavailable in this tool scope`;
+    }
+    if (error) {
+      errors.push(error);
+      continue;
+    }
+    candidates.push({ group, keep });
+    for (const { name } of group.tools) counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  for (const { group, keep } of candidates) {
+    const duplicate = group.tools.find((t) => counts.get(t.name) !== 1);
+    if (duplicate) {
+      errors.push(`Conflicting tool name ${duplicate.name}`);
+      continue;
+    }
+    for (const name of enabled)
+      if (registered.get(name) === group.category && !keep.has(name)) active.delete(name);
+    for (const name of keep) active.add(name);
+    for (const t of group.tools) {
+      tools.set(t.name, t);
+      active.add(t.name);
+    }
+  }
+  return { tools, active, errors };
 }
 
-export function searchHistory(
-	messages: readonly unknown[],
-): ConversationText[] {
-	const history: ConversationText[] = [];
-	let users = 0;
-	for (let i = messages.length - 1; i >= 0; i--) {
-		const m = messages[i];
-		if (!record(m) || (m.role !== "user" && !(users && m.role === "assistant")))
-			continue;
-		const text =
-			typeof m.content === "string"
-				? m.content
-				: Array.isArray(m.content)
-					? m.content
-							.filter(
-								(b) =>
-									record(b) && b.type === "text" && typeof b.text === "string",
-							)
-							.map((b) => b.text)
-							.join("\n")
-					: "";
-		if (!text) continue;
-		history.unshift({ role: m.role as ConversationText["role"], text });
-		if (m.role === "user" && ++users === 2) break;
-	}
-	return history;
+export function searchHistory(messages: readonly unknown[]): ConversationText[] {
+  const history: ConversationText[] = [];
+  let users = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (!record(m) || (m.role !== "user" && !(users && m.role === "assistant"))) continue;
+    const text =
+      typeof m.content === "string"
+        ? m.content
+        : Array.isArray(m.content)
+          ? m.content
+              .filter((b) => record(b) && b.type === "text" && typeof b.text === "string")
+              .map((b) => b.text)
+              .join("\n")
+          : "";
+    if (!text) continue;
+    history.unshift({ role: m.role as ConversationText["role"], text });
+    if (m.role === "user" && ++users === 2) break;
+  }
+  return history;
 }

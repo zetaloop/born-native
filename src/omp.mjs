@@ -1,15 +1,17 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+
 import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema/wire";
 import { callSessionTool } from "@oh-my-pi/pi-coding-agent/eval/js/tool-bridge";
 import { BUILTIN_TOOLS } from "@oh-my-pi/pi-coding-agent/tools";
 import { normalizeToolName } from "@oh-my-pi/pi-coding-agent/tools/builtin-names";
+
 import {
-	catalogs,
-	createSources,
-	linkedTools,
-	loadout,
-	needsDiscovery,
-	searchHistory,
+  catalogs,
+  createSources,
+  linkedTools,
+  loadout,
+  needsDiscovery,
+  searchHistory,
 } from "./catalog.ts";
 import { evalBindings } from "./omp-eval.mjs";
 import { toolRenderers } from "./omp-render.mjs";
@@ -20,403 +22,369 @@ import { inlineResult, ompResult } from "./source.ts";
 const programmatic = new AsyncLocalStorage();
 
 const builtins = {
-	edit: ["read", "write", "edit", "ast_edit", "lsp"],
-	shell: ["bash", "wait"],
-	grep: ["grep", "glob", "find", "ast_grep"],
-	search: ["web_search"],
-	codemode: ["eval"],
+  edit: ["read", "write", "edit", "ast_edit", "lsp"],
+  shell: ["bash", "wait"],
+  grep: ["grep", "glob", "find", "ast_grep"],
+  search: ["web_search"],
+  codemode: ["eval"],
 };
 const categories = new Map(
-	Object.entries(builtins).flatMap(([category, names]) =>
-		names.map((name) => [name, category]),
-	),
+  Object.entries(builtins).flatMap(([category, names]) => names.map((name) => [name, category])),
 );
 
 // The extension facade exposes metadata. The session owns the live implementations and shell mounts.
 function hostSession(omp) {
-	const prototype = omp.pi.AgentSession.prototype,
-		original = prototype.getAllToolInfos;
-	let session;
-	try {
-		prototype.getAllToolInfos = function () {
-			session = this;
-			return original.call(this);
-		};
-		omp.getAllTools();
-	} finally {
-		prototype.getAllToolInfos = original;
-	}
-	if (!session) throw new Error("Cannot access OMP's session tool registry");
-	return session;
+  const prototype = omp.pi.AgentSession.prototype,
+    original = prototype.getAllToolInfos;
+  let session;
+  try {
+    prototype.getAllToolInfos = function () {
+      session = this;
+      return original.call(this);
+    };
+    omp.getAllTools();
+  } finally {
+    prototype.getAllToolInfos = original;
+  }
+  if (!session) throw new Error("Cannot access OMP's session tool registry");
+  return session;
 }
 
 function definition(name, tool, cwd, bindings) {
-	return {
-		name,
-		label: tool.name,
-		description: tool.description,
-		parameters: tool.parameters,
-		outputSchema: tool.outputSchema,
-		defaultInactive: true,
-		...toolRenderers(
-			{ ...tool, name: tool.nativeName.replaceAll(".", "_") },
-			cwd,
-		),
-		loadMode: "essential",
-		...(tool.grammar && {
-			customFormat: { syntax: "lark", definition: tool.grammar },
-		}),
-		async execute(id, args, signal, update, ctx) {
-			const history = () =>
-				searchHistory(
-					ctx.sessionManager
-						.getBranch()
-						.filter((e) => e.type === "message")
-						.map((e) => e.message),
-				);
-			const result = await tool.call(args, signal, {
-				display: "rows",
-				structured: programmatic.getStore() === true,
-				...(tool.category === "codemode" && {
-					program: bindings(id, ctx, tool.bindings, tool.source),
-				}),
-				...(update && { update: (partial) => update(inlineResult(partial)) }),
-				searchHistory: history,
-				userText: () => history().at(-1)?.text,
-				...(ctx.hasUI && {
-					confirm: (title, message) =>
-						ctx.ui.confirm(title, message, { signal }),
-				}),
-			});
-			return inlineResult(programmatic.getStore() ? ompResult(result) : result);
-		},
-	};
+  return {
+    name,
+    label: tool.name,
+    description: tool.description,
+    parameters: tool.parameters,
+    outputSchema: tool.outputSchema,
+    defaultInactive: true,
+    ...toolRenderers({ ...tool, name: tool.nativeName.replaceAll(".", "_") }, cwd),
+    loadMode: "essential",
+    ...(tool.grammar && {
+      customFormat: { syntax: "lark", definition: tool.grammar },
+    }),
+    async execute(id, args, signal, update, ctx) {
+      const history = () =>
+        searchHistory(
+          ctx.sessionManager
+            .getBranch()
+            .filter((e) => e.type === "message")
+            .map((e) => e.message),
+        );
+      const result = await tool.call(args, signal, {
+        display: "rows",
+        structured: programmatic.getStore() === true,
+        ...(tool.category === "codemode" && {
+          program: bindings(id, ctx, tool.bindings, tool.source),
+        }),
+        ...(update && { update: (partial) => update(inlineResult(partial)) }),
+        searchHistory: history,
+        userText: () => history().at(-1)?.text,
+        ...(ctx.hasUI && {
+          confirm: (title, message) => ctx.ui.confirm(title, message, { signal }),
+        }),
+      });
+      return inlineResult(programmatic.getStore() ? ompResult(result) : result);
+    },
+  };
 }
 
 export default async function bornNative(omp) {
-	const settings = await readSettings("omp");
-	if (!Object.keys(settings.providers ?? {}).length) return;
-	let session, registry, toolSession, sources, unsubscribe, requested;
-	let catalog = [];
-	const changed = new Map(),
-		owned = new Map();
-	const restoreDocs = [];
-	let releaseEval;
-	const turns = new ProgramTurns();
-	let queue = Promise.resolve();
-	function programTools() {
-		return session.getEvalBridgeToolNames().flatMap((name) => {
-			const t = session.getToolForEvalBridge(name);
-			return !t ||
-				name !== t.name ||
-				owned.get(name)?.program ||
-				name === "eval"
-				? []
-				: [
-						{
-							name,
-							description: t.description,
-							parameters: toolWireSchema(t),
-							...(t.customFormat?.syntax === "lark" && {
-								grammar: t.customFormat.definition,
-							}),
-							outputSchema: t.outputSchema,
-						},
-					];
-		});
-	}
-	function bindings(parentToolCallId, ctx, mode, source) {
-		const tools = programTools();
-		let scope = toolSession;
-		if (mode === "snapshot") {
-			const original = new Map(
-				tools.map((t) => [t.name, session.getToolForEvalBridge(t.name)]),
-			);
-			scope = Object.assign(Object.create(toolSession), {
-				getToolForEvalBridge: (name) => original.get(name),
-				getToolByName: (name) => original.get(name),
-			});
-		}
-		return {
-			tools,
-			sessionId: ctx.sessionManager.getSessionId(),
-			ready: turns.ready,
-			notify: (text) =>
-				omp.sendMessage({
-					customType: "codemode-notify",
-					content: text,
-					display: true,
-					details: { toolCallId: parentToolCallId },
-				}),
-			store: branchStore(
-				() => ctx.sessionManager.getBranch(),
-				(type, data) => omp.appendEntry(type, data),
-			),
-			async call(name, args, signal) {
-				const value = await callSessionTool(name, args, {
-					session: scope,
-					parentToolCallId,
-					signal,
-				});
-				const text =
-					typeof value === "string"
-						? value
-						: (value?.text ?? JSON.stringify(value));
-				const { structuredContent = value } = value?.details ?? {};
-				return {
-					content: [
-						{ type: "text", text },
-						...(value?.images ?? []).map((i) => ({ ...i, type: "image" })),
-					],
-					...(source === "omp"
-						? { details: value?.details }
-						: { structuredContent }),
-					isError: value?.hasError === true,
-				};
-			},
-		};
-	}
+  const settings = await readSettings("omp");
+  if (!Object.keys(settings.providers ?? {}).length) return;
+  let session, registry, toolSession, sources, unsubscribe, requested;
+  let catalog = [];
+  const changed = new Map(),
+    owned = new Map();
+  const restoreDocs = [];
+  let releaseEval;
+  const turns = new ProgramTurns();
+  let queue = Promise.resolve();
+  function programTools() {
+    return session.getEvalBridgeToolNames().flatMap((name) => {
+      const t = session.getToolForEvalBridge(name);
+      return !t || name !== t.name || owned.get(name)?.program || name === "eval"
+        ? []
+        : [
+            {
+              name,
+              description: t.description,
+              parameters: toolWireSchema(t),
+              ...(t.customFormat?.syntax === "lark" && {
+                grammar: t.customFormat.definition,
+              }),
+              outputSchema: t.outputSchema,
+            },
+          ];
+    });
+  }
+  function bindings(parentToolCallId, ctx, mode, source) {
+    const tools = programTools();
+    let scope = toolSession;
+    if (mode === "snapshot") {
+      const original = new Map(tools.map((t) => [t.name, session.getToolForEvalBridge(t.name)]));
+      scope = Object.assign(Object.create(toolSession), {
+        getToolForEvalBridge: (name) => original.get(name),
+        getToolByName: (name) => original.get(name),
+      });
+    }
+    return {
+      tools,
+      sessionId: ctx.sessionManager.getSessionId(),
+      ready: turns.ready,
+      notify: (text) =>
+        omp.sendMessage({
+          customType: "codemode-notify",
+          content: text,
+          display: true,
+          details: { toolCallId: parentToolCallId },
+        }),
+      store: branchStore(
+        () => ctx.sessionManager.getBranch(),
+        (type, data) => omp.appendEntry(type, data),
+      ),
+      async call(name, args, signal) {
+        const value = await callSessionTool(name, args, {
+          session: scope,
+          parentToolCallId,
+          signal,
+        });
+        const text = typeof value === "string" ? value : (value?.text ?? JSON.stringify(value));
+        const { structuredContent = value } = value?.details ?? {};
+        return {
+          content: [
+            { type: "text", text },
+            ...(value?.images ?? []).map((i) => ({ ...i, type: "image" })),
+          ],
+          ...(source === "omp" ? { details: value?.details } : { structuredContent }),
+          isError: value?.hasError === true,
+        };
+      },
+    };
+  }
 
-	function restore(enabled, mounted) {
-		for (const restore of restoreDocs.splice(0)) restore();
-		for (const [name, prior] of owned) {
-			if (omp.extension.tools.get(name) === prior.registration)
-				omp.extension.tools.delete(name);
-			if (registry.get(name) !== prior.installed) {
-				changed.delete(name);
-				continue;
-			}
-			if (prior.original) registry.set(name, prior.original);
-			else registry.delete(name);
-			session.setToolBuiltIn(name, !!prior.original);
-		}
-		for (const [name, prior] of changed) {
-			if (prior.enabled) enabled.add(name);
-			else enabled.delete(name);
-			if (prior.mounted) mounted.add(name);
-			else mounted.delete(name);
-		}
-		changed.clear();
-		owned.clear();
-	}
+  function restore(enabled, mounted) {
+    for (const restore of restoreDocs.splice(0)) restore();
+    for (const [name, prior] of owned) {
+      if (omp.extension.tools.get(name) === prior.registration) omp.extension.tools.delete(name);
+      if (registry.get(name) !== prior.installed) {
+        changed.delete(name);
+        continue;
+      }
+      if (prior.original) registry.set(name, prior.original);
+      else registry.delete(name);
+      session.setToolBuiltIn(name, !!prior.original);
+    }
+    for (const [name, prior] of changed) {
+      if (prior.enabled) enabled.add(name);
+      else enabled.delete(name);
+      if (prior.mounted) mounted.add(name);
+      else mounted.delete(name);
+    }
+    changed.clear();
+    owned.clear();
+  }
 
-	async function select(next, cwd) {
-		const enabled = new Set(session.getEnabledToolNames()),
-			mounted = new Set(session.getMountedToolCommandNames());
-		for (const [name, prior] of changed)
-			if (prior.enabled) enabled.add(name);
-			else enabled.delete(name);
-		const registered = new Map(
-			omp
-				.getAllTools()
-				.map((t) => [
-					t.name,
-					t.sourceInfo.source === "builtin"
-						? categories.get(t.name)
-						: undefined,
-				]),
-		);
-		for (const [name, prior] of owned) {
-			if (registry.get(name) !== prior.installed) continue;
-			if (prior.original) registered.set(name, categories.get(name));
-			else registered.delete(name);
-		}
-		const groups = await catalogs(
-			settings,
-			next?.provider,
-			sources,
-			cwd,
-			() => next,
-			normalizeToolName,
-		);
-		const plan = loadout(groups, registered, enabled);
-		catalog = groups;
-		const selected = linkedTools(plan.tools);
-		if (
-			!owned.size &&
-			!changed.size &&
-			!plan.tools.size &&
-			enabled.size === plan.active.size &&
-			[...enabled].every((n) => plan.active.has(n))
-		) {
-			if (plan.errors.length) throw new Error(plan.errors.join("; "));
-			return;
-		}
-		restore(enabled, mounted);
-		const remember = (name) => {
-			if (!changed.has(name))
-				changed.set(name, {
-					enabled: enabled.has(name),
-					mounted: mounted.has(name),
-				});
-		};
-		try {
-			for (const [name, tool] of selected) {
-				remember(name);
-				const original = registry.get(name);
-				const def = definition(name, tool, cwd, bindings);
-				omp.registerTool(def);
-				const registration = omp.extension.tools.get(name);
-				const installed = registry.get(name);
-				if (
-					!installed ||
-					installed === original ||
-					session.extensionRunner.getRegisteredTool(name) !== registration
-				) {
-					if (registration?.definition === def)
-						omp.extension.tools.delete(name);
-					throw new Error(`OMP did not accept ${name}`);
-				}
-				// The OMP extension wrapper omits the programmatic flag from ExtensionContext.
-				const execute = installed.execute.bind(installed);
-				installed.execute = (id, args, signal, update, context) =>
-					programmatic.run(context?.programmatic === true, () =>
-						execute(id, args, signal, update, context),
-					);
-				owned.set(name, {
-					original,
-					installed,
-					registration,
-					program: tool.category === "codemode",
-				});
-			}
-			for (const n of new Set([...enabled, ...plan.active]))
-				if (enabled.has(n) !== plan.active.has(n)) remember(n);
-			if (!plan.active.has("read") || owned.has("read")) {
-				for (const name of ["eval", "write"]) {
-					if (
-						!plan.active.has(name) ||
-						owned.has(name) ||
-						!session.hasBuiltInTool(name)
-					)
-						continue;
-					const tool = registry.get(name);
-					const original = Object.getOwnPropertyDescriptor(tool, "description");
-					const helper = name === "eval" && releaseEval?.readsTopics;
-					const view = await BUILTIN_TOOLS[name](
-						Object.assign(Object.create(toolSession), {
-							isToolActive: (n) =>
-								n === "read" ? !!helper : toolSession.isToolActive(n),
-						}),
-					);
-					const get = () =>
-						helper
-							? `${view.description}\nUse the eval read() helper for help:// topics.`
-							: view.description;
-					Object.defineProperty(tool, "description", {
-						configurable: true,
-						enumerable: true,
-						get,
-					});
-					restoreDocs.push(() => {
-						if (
-							Object.getOwnPropertyDescriptor(tool, "description")?.get !== get
-						)
-							return;
-						if (original) Object.defineProperty(tool, "description", original);
-						else delete tool.description;
-					});
-				}
-			}
-			// setActiveTools drains OMP's asynchronous extension registrations.
-			await omp.setActiveTools([...plan.active]);
-			await session.setActiveToolPresentation(
-				[...plan.active],
-				[...mounted].filter((n) => plan.active.has(n) && !owned.has(n)),
-				true,
-			);
-			for (const t of selected.values()) {
-				if (!t.describe) continue;
-				const tools = programTools();
-				const descriptions = await t.describe(
-					tools,
-					session
-						.getActiveToolNames()
-						.filter((n) => tools.some((s) => s.name === n)),
-				);
-				for (const [n, text] of Object.entries(descriptions)) {
-					const item = owned.get(normalizeToolName(n));
-					if (item) item.registration.definition.description = text;
-				}
-			}
-		} catch (error) {
-			restore(enabled, mounted);
-			await session.setActiveToolPresentation([...enabled], [...mounted], true);
-			throw error;
-		}
-		if (plan.errors.length) throw new Error(plan.errors.join("; "));
-	}
-	function refresh(context) {
-		const next = session.model;
-		if (requested === next && !needsDiscovery(catalog)) return queue;
-		catalog = [];
-		requested = next;
-		queue = queue
-			.catch(() => {})
-			.then(async () => {
-				if (next !== requested) return;
-				await session.runToolRegistryMutation(() => select(next, context.cwd));
-			});
-		return queue;
-	}
-	async function close() {
-		turns.set(false);
-		unsubscribe?.();
-		unsubscribe = undefined;
-		await queue.catch(() => {});
-		releaseEval?.close();
-		releaseEval = undefined;
-		if (session && (changed.size || owned.size)) {
-			const enabled = new Set(session.getEnabledToolNames()),
-				mounted = new Set(session.getMountedToolCommandNames());
-			restore(enabled, mounted);
-			await session.setActiveToolPresentation([...enabled], [...mounted], true);
-		}
-		const previous = sources;
-		sources = requested = undefined;
-		catalog = [];
-		await Promise.all(Object.values(previous ?? {}).map((s) => s.close()));
-		queue = Promise.resolve();
-	}
-	async function start(_event, context) {
-		await close();
-		session = hostSession(omp);
-		if (session.restrictToolNames) return;
-		toolSession = session
-			.getAllToolNames()
-			.filter((n) => session.hasBuiltInTool(n))
-			.map((n) => session.getToolByName(n)?.session)
-			.find((s) => s?.toolRegistry instanceof Map);
-		registry = toolSession?.toolRegistry;
-		if (!registry)
-			throw new Error("OMP did not expose this session's tool registry");
-		releaseEval = evalBindings(session, toolSession);
-		const owner = createSources(settings, {
-			deliver({ kind, content, details }) {
-				if (sources !== owner) return false;
-				omp.sendMessage(
-					{ customType: kind, content, details, display: true },
-					{ deliverAs: "aside", triggerTurn: true },
-				);
-				return true;
-			},
-		});
-		sources = owner;
-		unsubscribe = session.subscribe((event) => {
-			if (event.type === "model_changed")
-				void refresh(context).catch((error) =>
-					context.ui.notify(String(error), "error"),
-				);
-		});
-		await refresh(context);
-	}
-	omp.on("session_start", start);
-	omp.on("turn_start", () => turns.set(true));
-	omp.on("turn_end", () => turns.set(false));
-	omp.on("agent_end", () => turns.set(false));
-	omp.on("session_switch", start);
-	omp.on("before_agent_start", async (_event, context) => {
-		if (sources) await refresh(context);
-	});
-	omp.on("session_shutdown", close);
+  async function select(next, cwd) {
+    const enabled = new Set(session.getEnabledToolNames()),
+      mounted = new Set(session.getMountedToolCommandNames());
+    for (const [name, prior] of changed)
+      if (prior.enabled) enabled.add(name);
+      else enabled.delete(name);
+    const registered = new Map(
+      omp
+        .getAllTools()
+        .map((t) => [
+          t.name,
+          t.sourceInfo.source === "builtin" ? categories.get(t.name) : undefined,
+        ]),
+    );
+    for (const [name, prior] of owned) {
+      if (registry.get(name) !== prior.installed) continue;
+      if (prior.original) registered.set(name, categories.get(name));
+      else registered.delete(name);
+    }
+    const groups = await catalogs(
+      settings,
+      next?.provider,
+      sources,
+      cwd,
+      () => next,
+      normalizeToolName,
+    );
+    const plan = loadout(groups, registered, enabled);
+    catalog = groups;
+    const selected = linkedTools(plan.tools);
+    if (
+      !owned.size &&
+      !changed.size &&
+      !plan.tools.size &&
+      enabled.size === plan.active.size &&
+      [...enabled].every((n) => plan.active.has(n))
+    ) {
+      if (plan.errors.length) throw new Error(plan.errors.join("; "));
+      return;
+    }
+    restore(enabled, mounted);
+    const remember = (name) => {
+      if (!changed.has(name))
+        changed.set(name, {
+          enabled: enabled.has(name),
+          mounted: mounted.has(name),
+        });
+    };
+    try {
+      for (const [name, tool] of selected) {
+        remember(name);
+        const original = registry.get(name);
+        const def = definition(name, tool, cwd, bindings);
+        omp.registerTool(def);
+        const registration = omp.extension.tools.get(name);
+        const installed = registry.get(name);
+        if (
+          !installed ||
+          installed === original ||
+          session.extensionRunner.getRegisteredTool(name) !== registration
+        ) {
+          if (registration?.definition === def) omp.extension.tools.delete(name);
+          throw new Error(`OMP did not accept ${name}`);
+        }
+        // The OMP extension wrapper omits the programmatic flag from ExtensionContext.
+        const execute = installed.execute.bind(installed);
+        installed.execute = (id, args, signal, update, context) =>
+          programmatic.run(context?.programmatic === true, () =>
+            execute(id, args, signal, update, context),
+          );
+        owned.set(name, {
+          original,
+          installed,
+          registration,
+          program: tool.category === "codemode",
+        });
+      }
+      for (const n of new Set([...enabled, ...plan.active]))
+        if (enabled.has(n) !== plan.active.has(n)) remember(n);
+      if (!plan.active.has("read") || owned.has("read")) {
+        for (const name of ["eval", "write"]) {
+          if (!plan.active.has(name) || owned.has(name) || !session.hasBuiltInTool(name)) continue;
+          const tool = registry.get(name);
+          const original = Object.getOwnPropertyDescriptor(tool, "description");
+          const helper = name === "eval" && releaseEval?.readsTopics;
+          const view = await BUILTIN_TOOLS[name](
+            Object.assign(Object.create(toolSession), {
+              isToolActive: (n) => (n === "read" ? !!helper : toolSession.isToolActive(n)),
+            }),
+          );
+          const get = () =>
+            helper
+              ? `${view.description}\nUse the eval read() helper for help:// topics.`
+              : view.description;
+          Object.defineProperty(tool, "description", {
+            configurable: true,
+            enumerable: true,
+            get,
+          });
+          restoreDocs.push(() => {
+            if (Object.getOwnPropertyDescriptor(tool, "description")?.get !== get) return;
+            if (original) Object.defineProperty(tool, "description", original);
+            else delete tool.description;
+          });
+        }
+      }
+      // setActiveTools drains OMP's asynchronous extension registrations.
+      await omp.setActiveTools([...plan.active]);
+      await session.setActiveToolPresentation(
+        [...plan.active],
+        [...mounted].filter((n) => plan.active.has(n) && !owned.has(n)),
+        true,
+      );
+      for (const t of selected.values()) {
+        if (!t.describe) continue;
+        const tools = programTools();
+        const descriptions = await t.describe(
+          tools,
+          session.getActiveToolNames().filter((n) => tools.some((s) => s.name === n)),
+        );
+        for (const [n, text] of Object.entries(descriptions)) {
+          const item = owned.get(normalizeToolName(n));
+          if (item) item.registration.definition.description = text;
+        }
+      }
+    } catch (error) {
+      restore(enabled, mounted);
+      await session.setActiveToolPresentation([...enabled], [...mounted], true);
+      throw error;
+    }
+    if (plan.errors.length) throw new Error(plan.errors.join("; "));
+  }
+  function refresh(context) {
+    const next = session.model;
+    if (requested === next && !needsDiscovery(catalog)) return queue;
+    catalog = [];
+    requested = next;
+    queue = queue
+      .catch(() => {})
+      .then(async () => {
+        if (next !== requested) return;
+        await session.runToolRegistryMutation(() => select(next, context.cwd));
+      });
+    return queue;
+  }
+  async function close() {
+    turns.set(false);
+    unsubscribe?.();
+    unsubscribe = undefined;
+    await queue.catch(() => {});
+    releaseEval?.close();
+    releaseEval = undefined;
+    if (session && (changed.size || owned.size)) {
+      const enabled = new Set(session.getEnabledToolNames()),
+        mounted = new Set(session.getMountedToolCommandNames());
+      restore(enabled, mounted);
+      await session.setActiveToolPresentation([...enabled], [...mounted], true);
+    }
+    const previous = sources;
+    sources = requested = undefined;
+    catalog = [];
+    await Promise.all(Object.values(previous ?? {}).map((s) => s.close()));
+    queue = Promise.resolve();
+  }
+  async function start(_event, context) {
+    await close();
+    session = hostSession(omp);
+    if (session.restrictToolNames) return;
+    toolSession = session
+      .getAllToolNames()
+      .filter((n) => session.hasBuiltInTool(n))
+      .map((n) => session.getToolByName(n)?.session)
+      .find((s) => s?.toolRegistry instanceof Map);
+    registry = toolSession?.toolRegistry;
+    if (!registry) throw new Error("OMP did not expose this session's tool registry");
+    releaseEval = evalBindings(session, toolSession);
+    const owner = createSources(settings, {
+      deliver({ kind, content, details }) {
+        if (sources !== owner) return false;
+        omp.sendMessage(
+          { customType: kind, content, details, display: true },
+          { deliverAs: "aside", triggerTurn: true },
+        );
+        return true;
+      },
+    });
+    sources = owner;
+    unsubscribe = session.subscribe((event) => {
+      if (event.type === "model_changed")
+        void refresh(context).catch((error) => context.ui.notify(String(error), "error"));
+    });
+    await refresh(context);
+  }
+  omp.on("session_start", start);
+  omp.on("turn_start", () => turns.set(true));
+  omp.on("turn_end", () => turns.set(false));
+  omp.on("agent_end", () => turns.set(false));
+  omp.on("session_switch", start);
+  omp.on("before_agent_start", async (_event, context) => {
+    if (sources) await refresh(context);
+  });
+  omp.on("session_shutdown", close);
 }
