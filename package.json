@@ -3,10 +3,20 @@
   "version": "0.1.0",
   "description": "The tools your model was built to use, in the harness you choose.",
   "keywords": [
+    "agent-tools",
+    "claude-code",
+    "codex",
+    "deepseek-harness",
+    "oh-my-pi",
+    "opencode",
     "pi-package"
   ],
   "license": "MIT",
-  "repository": "github:zetaloop/born-native",
+  "author": "zetaloop",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zetaloop/born-native.git"
+  },
   "files": [
     "src",
     "dist",
@@ -18,6 +28,9 @@
     ".": "./dist/dsh-host.mjs",
     "./server": "./src/opencode.mjs",
     "./client": "./src/dsh-client.js"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "build": "pnpm protocol && tsc -p tsconfig.build.json",
@@ -49,9 +62,6 @@
     "@earendil-works/pi-tui": {
       "optional": true
     }
-  },
-  "engines": {
-    "node": ">=24.5.0"
   },
   "dsh": {
     "bundle": {
