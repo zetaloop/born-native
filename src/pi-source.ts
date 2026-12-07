@@ -3,13 +3,13 @@ import { fileURLToPath } from "node:url";
 import { ProgramCalls, programTools } from "./program.ts";
 import { record, type Settings, shellSelection } from "./settings.ts";
 import type { Content, NativeTool, Result, Source, Update } from "./source.ts";
-import { Stdio } from "./stdio.ts";
+import { paired, type Stdio } from "./stdio.ts";
 
 export function pi(
 	settings: Settings,
 	environment = () => process.env,
 ): Source {
-	const workers = new Map<string, Stdio>();
+	const workers = new Map<string, Promise<Stdio>>();
 	const catalogs = new WeakMap<Stdio, Promise<unknown>>();
 	const updates = new Map<string, Update>();
 	const programs = new ProgramCalls();
@@ -20,24 +20,46 @@ export function pi(
 			{ bash: "bash", zsh: "bash", pwsh: "powershell" },
 			"bash",
 		);
+	async function start(cwd: string) {
+		const worker = fileURLToPath(
+			new URL("../src/pi-worker.mjs", import.meta.url),
+		);
+		const rpc = await paired(
+			"pi",
+			[
+				"--mode",
+				"rpc",
+				"--offline",
+				"--no-session",
+				"--no-extensions",
+				"-e",
+				worker,
+			],
+			cwd,
+			environment(),
+			(m) => {
+				programs.receive(m, rpc);
+				if (m.method === "update" && record(m.params))
+					updates.get(String(m.params.token))?.(m.params.result as Result);
+			},
+		);
+		return rpc;
+	}
 	return {
 		shells: selection,
 		async tools(cwd, choices, model) {
 			let worker = workers.get(cwd);
-			if (!worker || worker.disconnected) {
-				worker = new Stdio(
-					"node",
-					[fileURLToPath(new URL("../src/pi-worker.mjs", import.meta.url))],
-					{ cwd, env: environment() },
-					(m) => {
-						if (worker) programs.receive(m, worker);
-						if (m.method === "update" && record(m.params))
-							updates.get(String(m.params.token))?.(m.params.result as Result);
-					},
-				);
+			if (worker && (await worker).disconnected && workers.get(cwd) === worker)
+				workers.delete(cwd);
+			worker = workers.get(cwd);
+			if (!worker) {
+				worker = start(cwd).catch((error) => {
+					if (workers.get(cwd) === worker) workers.delete(cwd);
+					throw error;
+				});
 				workers.set(cwd, worker);
 			}
-			const rpc = worker;
+			const rpc = await worker;
 			let catalog = catalogs.get(rpc);
 			if (!catalog) {
 				catalog = rpc.request("tools/list", {}).catch((error) => {
@@ -110,7 +132,9 @@ export function pi(
 		},
 		async close() {
 			programs.close();
-			await Promise.all([...workers.values()].map((w) => w.close()));
+			await Promise.all(
+				[...workers.values()].map(async (w) => (await w).close()),
+			);
 			workers.clear();
 		},
 	};

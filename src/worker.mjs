@@ -3,6 +3,17 @@ import { connect } from "node:net";
 import { createInterface } from "node:readline";
 
 export async function serve(open) {
+	if (!process.env.BORN_NATIVE_PIPE) return;
+	try {
+		await listen(open);
+		process.exit(0);
+	} catch (error) {
+		console.error(error);
+		process.exit(1);
+	}
+}
+
+async function listen(open) {
 	const socket = connect(process.env.BORN_NATIVE_PIPE);
 	await once(socket, "connect");
 	delete process.env.BORN_NATIVE_PIPE;

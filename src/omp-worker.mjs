@@ -263,13 +263,4 @@ async function open(sdk, send) {
 	};
 }
 
-export default async function (api) {
-	if (!process.env.BORN_NATIVE_PIPE) return;
-	try {
-		await serve((send) => open(api.pi, send));
-		process.exit(0);
-	} catch (error) {
-		console.error(error);
-		process.exit(1);
-	}
-}
+export default (api) => serve((send) => open(api.pi, send));
