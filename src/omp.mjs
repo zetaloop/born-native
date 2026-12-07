@@ -13,6 +13,7 @@ import {
   needsDiscovery,
   searchHistory,
 } from "./catalog.ts";
+import { loading } from "./loading.ts";
 import { evalBindings } from "./omp-eval.mjs";
 import { toolRenderers } from "./omp-render.mjs";
 import { approval } from "./permissions.ts";
@@ -91,7 +92,7 @@ function definition(name, tool, cwd, bindings) {
 export default async function bornNative(omp) {
   const settings = await readSettings("omp");
   if (!Object.keys(settings.providers ?? {}).length) return;
-  let session, registry, toolSession, sources, unsubscribe, requested;
+  let session, registry, toolSession, sources, requested;
   let catalog = [];
   const changed = new Map(),
     owned = new Map();
@@ -184,7 +185,8 @@ export default async function bornNative(omp) {
     owned.clear();
   }
 
-  async function select(next, cwd) {
+  async function select(next, context) {
+    const { cwd } = context;
     const enabled = new Set(session.getEnabledToolNames()),
       mounted = new Set(session.getMountedToolCommandNames());
     for (const [name, prior] of changed)
@@ -203,14 +205,25 @@ export default async function bornNative(omp) {
       if (prior.original) registered.set(name, categories.get(name));
       else registered.delete(name);
     }
-    const groups = await catalogs(
-      settings,
-      next?.provider,
-      sources,
-      cwd,
-      () => next,
-      normalizeToolName,
-    );
+    const pending = new Set();
+    const clear = context.hasUI
+      ? loading(pending, (text) => context.ui.setStatus("born-native", text))
+      : () => {};
+    let groups;
+    try {
+      groups = await catalogs(
+        settings,
+        next?.provider,
+        sources,
+        cwd,
+        () => next,
+        normalizeToolName,
+        pending,
+      );
+    } finally {
+      clear();
+    }
+    if (next !== session.model) return;
     const plan = loadout(groups, registered, enabled);
     catalog = groups;
     const selected = linkedTools(plan.tools);
@@ -325,14 +338,13 @@ export default async function bornNative(omp) {
       .catch(() => {})
       .then(async () => {
         if (next !== requested) return;
-        await session.runToolRegistryMutation(() => select(next, context.cwd));
+        await session.runToolRegistryMutation(() => select(next, context));
       });
     return queue;
   }
   async function close() {
     turns.set(false);
-    unsubscribe?.();
-    unsubscribe = undefined;
+
     await queue.catch(() => {});
     releaseEval?.close();
     releaseEval = undefined;
@@ -348,7 +360,7 @@ export default async function bornNative(omp) {
     await Promise.all(Object.values(previous ?? {}).map((s) => s.close()));
     queue = Promise.resolve();
   }
-  async function start(_event, context) {
+  async function start() {
     await close();
     session = hostSession(omp);
     if (session.restrictToolNames) return;
@@ -371,11 +383,6 @@ export default async function bornNative(omp) {
       },
     });
     sources = owner;
-    unsubscribe = session.subscribe((event) => {
-      if (event.type === "model_changed")
-        void refresh(context).catch((error) => context.ui.notify(String(error), "error"));
-    });
-    await refresh(context);
   }
   omp.on("session_start", start);
   omp.on("turn_start", () => turns.set(true));
@@ -383,7 +390,10 @@ export default async function bornNative(omp) {
   omp.on("agent_end", () => turns.set(false));
   omp.on("session_switch", start);
   omp.on("before_agent_start", async (_event, context) => {
-    if (sources) await refresh(context);
+    if (sources)
+      do {
+        await refresh(context);
+      } while (sources && requested !== session.model);
   });
   omp.on("session_shutdown", close);
 }

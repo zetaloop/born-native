@@ -17,6 +17,7 @@ import {
   type SelectedTool,
   searchHistory,
 } from "./catalog.ts";
+import { loading } from "./loading.ts";
 import { branchStore, ProgramTurns, programCatalog } from "./program.ts";
 import { toolRenderers } from "./render.ts";
 import { type Category, readSettings, record, type Settings } from "./settings.ts";
@@ -311,6 +312,7 @@ export function registerSources(
   const owned = new Set<ToolDefinition>();
   const guides = new Map<ToolDefinition, () => Promise<Record<string, string>>>();
   let revision = 0;
+  let dirty = true;
   let clearLoading: (() => void) | undefined;
 
   async function select(ctx: ExtensionContext, model: ExtensionContext["model"]) {
@@ -319,28 +321,7 @@ export function registerSources(
     const current = ++revision;
     clearLoading?.();
     const pending = new Set<string>();
-    if (ctx.hasUI) {
-      let animation: NodeJS.Timeout | undefined;
-      const timer = setTimeout(() => {
-        if (!pending.size) return;
-        const frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
-        let frame = 0;
-        const draw = () => {
-          ctx.ui.setStatus("born-native", `${frames[frame]} Loading ${[...pending].join(", ")}…`);
-          frame = (frame + 1) % frames.length;
-        };
-        draw();
-        animation = setInterval(draw, 80);
-      }, 300);
-      clearLoading = () => {
-        clearTimeout(timer);
-        if (animation) {
-          clearInterval(animation);
-          ctx.ui.setStatus("born-native", undefined);
-        }
-        clearLoading = undefined;
-      };
-    }
+    if (ctx.hasUI) clearLoading = loading(pending, (text) => ctx.ui.setStatus("born-native", text));
     const groups = await catalogs(
       settings,
       model?.provider,
@@ -352,6 +333,7 @@ export function registerSources(
     );
     if (current !== revision) return;
     host.catalog = groups;
+    dirty = false;
     clearLoading?.();
     const baseline = new Set(pi.getActiveTools());
     if (owned.size) {
@@ -462,11 +444,19 @@ export function registerSources(
       );
       return true;
     });
-    await select(ctx, ctx.model);
+    dirty = true;
   });
-  pi.on("model_select", (event, ctx) => select(ctx, event.model));
+  const invalidate = () => {
+    dirty = true;
+    revision++;
+    clearLoading?.();
+  };
+  pi.on("model_select", invalidate);
   pi.on("before_agent_start", async (_event, ctx) => {
-    if (host && needsDiscovery(host.catalog)) await select(ctx, ctx.model);
+    if (host && (dirty || needsDiscovery(host.catalog)))
+      do {
+        await select(ctx, ctx.model);
+      } while (host && dirty);
   });
   pi.on("turn_start", () => host?.bindings.turns.set(true));
   pi.on("turn_end", () => host?.bindings.turns.set(false));
@@ -505,7 +495,7 @@ export function registerSources(
       ),
     };
   });
-  pi.on("session_tree", (_event, ctx) => select(ctx, ctx.model));
+  pi.on("session_tree", invalidate);
   pi.on("session_shutdown", async () => {
     revision++;
     host?.bindings.close();
