@@ -51,7 +51,7 @@ export function codexServer(cwd: string, env: NodeJS.ProcessEnv) {
 		});
 		const rpc = new Stdio(
 			"codex",
-			["app-server"],
+			["app-server", "--disable", "apps", "--disable", "plugins"],
 			{ cwd, env },
 			(m) => {
 				const thread =
@@ -87,8 +87,54 @@ export function codexServer(cwd: string, env: NodeJS.ProcessEnv) {
 				capabilities: { experimentalApi: true },
 			});
 			rpc.send({ method: "initialized" });
+			const [settings, hooks] = await Promise.all([
+				rpc.request("config/read", { cwd }),
+				rpc.request("hooks/list", { cwds: [cwd] }),
+			]);
+			if (
+				!record(settings) ||
+				!record(settings.config) ||
+				!record(hooks) ||
+				!Array.isArray(hooks.data)
+			)
+				throw new Error("Missing Codex tool environment");
+			const servers = settings.config.mcp_servers;
+			// Synthetic prompts are dispatch plumbing. Tool and permission hooks still belong to the call.
+			const sessionEvents = new Set([
+				"sessionStart",
+				"sessionEnd",
+				"userPromptSubmit",
+				"preModelRequest",
+				"postModelRequest",
+				"stop",
+				"interrupt",
+				"preCompact",
+				"postCompact",
+				"subagentStart",
+				"subagentStop",
+			]);
+			const state: Record<string, { enabled: false }> = {};
+			const requiredServers = new Set<string>();
+			for (const hook of hooks.data.flatMap((group) => group.hooks)) {
+				if (!hook.enabled) continue;
+				if (!hook.isManaged && sessionEvents.has(hook.eventName))
+					state[hook.key] = { enabled: false };
+				else if (hook.handlerType === "mcpTool")
+					requiredServers.add(hook.server);
+			}
+			const config = {
+				...(record(servers) && {
+					mcp_servers: Object.fromEntries(
+						Object.keys(servers)
+							.filter((name) => !requiredServers.has(name))
+							.map((name) => [name, { enabled: false }]),
+					),
+				}),
+				...(Object.keys(state).length && { hooks: { state } }),
+			};
 			return {
 				rpc,
+				config,
 				url: endpoint.url,
 				async close() {
 					closing = true;
@@ -125,6 +171,7 @@ export function codexServer(cwd: string, env: NodeJS.ProcessEnv) {
 			let threadId: string | undefined;
 			return {
 				rpc,
+				config: connection.config,
 				url: `${url}/${mode}/v1`,
 				bind(id: string) {
 					threadId = id;

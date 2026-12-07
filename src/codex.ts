@@ -690,6 +690,7 @@ async function start(
 					],
 				}),
 				config: {
+					...channel.config,
 					model_catalog_json: path,
 					...(route
 						? { ...route.threadConfig, "features.standalone_web_search": true }
