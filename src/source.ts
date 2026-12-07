@@ -19,6 +19,19 @@ export interface Result {
 	structuredContent?: Json;
 	details?: unknown;
 }
+/** OMP's native eval bridge reads structured tool values from result.details. */
+export function ompResult(result: Result) {
+	if (result.structuredContent === undefined) return result;
+	const details = record(result.details)
+		? result.details
+		: result.details === undefined
+			? {}
+			: { details: result.details };
+	return {
+		...result,
+		details: { ...details, structuredContent: result.structuredContent },
+	};
+}
 export function mcpContent(content: Content[]) {
 	return content.map((b) => {
 		if (b.type !== "file") return b;
@@ -102,7 +115,7 @@ export interface ProgramTool extends ToolSpec {
 export interface NativeTool extends ToolSpec {
 	disconnected?(): boolean;
 	category: Category;
-	bindings?: "snapshot" | "live";
+	bindings?: "snapshot";
 	describe?(
 		tools: readonly ProgramTool[],
 		direct: readonly string[],

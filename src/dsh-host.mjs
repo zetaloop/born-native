@@ -229,7 +229,12 @@ function attach(ctx, service, config) {
 						};
 					}),
 				);
-				return { content, structuredContent: r.value, isError: r.isError };
+				return {
+					content,
+					structuredContent: r.value,
+					details: r.meta,
+					isError: r.isError,
+				};
 			},
 		};
 	}

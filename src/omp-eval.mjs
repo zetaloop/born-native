@@ -50,7 +50,7 @@ function enable() {
 	for (const backend of [jsBackend, pythonBackend]) {
 		const execute = backend.execute;
 		const bound = function (code, options) {
-			const session = views.get(options.session);
+			const session = views.get(options.session)?.();
 			return execute.call(
 				this,
 				code,
@@ -64,7 +64,7 @@ function enable() {
 	}
 }
 
-export function evalBindings(session, base) {
+export function evalBindings(session, base, external) {
 	const tool = session.getToolByName("eval");
 	if (!session.hasBuiltInTool("eval") || tool?.session !== base) return;
 	const resources = new Map(
@@ -74,16 +74,21 @@ export function evalBindings(session, base) {
 			return def ? [[name, def]] : [];
 		}),
 	);
-	if (!resources.size) return;
+	if (!resources.size && !external) return;
 	enable();
-	const scope = Object.create(base);
-	scope.getEvalPreludes = () => [...(base.getEvalPreludes?.() ?? []), prelude];
-	scope.getToolForEvalBridge = (name) => {
-		if (name.startsWith(prefix))
-			return base.getToolForEvalBridge(name.slice(prefix.length));
-		return resources.get(name) ?? base.getToolForEvalBridge(name);
-	};
-	views.set(base, scope);
+	views.set(base, () => {
+		const lookup = external?.() ?? ((name) => base.getToolForEvalBridge(name));
+		const scope = Object.create(base);
+		scope.getEvalPreludes = () => [
+			...(base.getEvalPreludes?.() ?? []),
+			prelude,
+		];
+		scope.getToolForEvalBridge = (name) =>
+			name.startsWith(prefix)
+				? lookup(name.slice(prefix.length))
+				: (resources.get(name) ?? lookup(name));
+		return scope;
+	});
 	return {
 		readsTopics: resources.has("read"),
 		close() {

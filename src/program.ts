@@ -94,6 +94,7 @@ export class ProgramCalls {
 			signal: AbortSignal | undefined;
 			files?: Content[];
 			mcp?: boolean;
+			details?: boolean;
 		}
 	>();
 	private running = new Map<string, AbortController>();
@@ -117,15 +118,19 @@ export class ProgramCalls {
 				!scope.program.tools.some((t) => t.name === name)
 			)
 				throw new Error(`No program binding for ${name}`);
-			const { content, structuredContent, isError } = await scope.program.call(
-				name,
-				args,
-				scope.signal ? AbortSignal.any([scope.signal, ctl.signal]) : ctl.signal,
-			);
+			const { content, structuredContent, isError, details } =
+				await scope.program.call(
+					name,
+					args,
+					scope.signal
+						? AbortSignal.any([scope.signal, ctl.signal])
+						: ctl.signal,
+				);
 			scope.files?.push(...content.filter((b) => b.type === "file"));
 			return {
 				content: scope.mcp ? mcpContent(content) : content,
 				structuredContent,
+				...(scope.details && { details }),
 				isError,
 			};
 		};

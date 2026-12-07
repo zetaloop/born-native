@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema/wire";
 import { callSessionTool } from "@oh-my-pi/pi-coding-agent/eval/js/tool-bridge";
 import { BUILTIN_TOOLS } from "@oh-my-pi/pi-coding-agent/tools";
@@ -14,7 +15,9 @@ import { evalBindings } from "./omp-eval.mjs";
 import { toolRenderers } from "./omp-render.mjs";
 import { branchStore, ProgramTurns } from "./program.ts";
 import { readSettings } from "./settings.ts";
-import { inlineResult } from "./source.ts";
+import { inlineResult, ompResult } from "./source.ts";
+
+const programmatic = new AsyncLocalStorage();
 
 const builtins = {
 	edit: ["read", "write", "edit", "ast_edit", "lsp"],
@@ -53,6 +56,7 @@ function definition(name, tool, cwd, bindings) {
 		label: tool.name,
 		description: tool.description,
 		parameters: tool.parameters,
+		outputSchema: tool.outputSchema,
 		defaultInactive: true,
 		...toolRenderers(
 			{ ...tool, name: tool.nativeName.replaceAll(".", "_") },
@@ -70,22 +74,21 @@ function definition(name, tool, cwd, bindings) {
 						.filter((e) => e.type === "message")
 						.map((e) => e.message),
 				);
-			return inlineResult(
-				await tool.call(args, signal, {
-					display: "rows",
-					structured: false,
-					...(tool.category === "codemode" && {
-						program: bindings(id, ctx, tool.bindings),
-					}),
-					...(update && { update: (partial) => update(inlineResult(partial)) }),
-					searchHistory: history,
-					userText: () => history().at(-1)?.text,
-					...(ctx.hasUI && {
-						confirm: (title, message) =>
-							ctx.ui.confirm(title, message, { signal }),
-					}),
+			const result = await tool.call(args, signal, {
+				display: "rows",
+				structured: programmatic.getStore() === true,
+				...(tool.category === "codemode" && {
+					program: bindings(id, ctx, tool.bindings, tool.source),
 				}),
-			);
+				...(update && { update: (partial) => update(inlineResult(partial)) }),
+				searchHistory: history,
+				userText: () => history().at(-1)?.text,
+				...(ctx.hasUI && {
+					confirm: (title, message) =>
+						ctx.ui.confirm(title, message, { signal }),
+				}),
+			});
+			return inlineResult(programmatic.getStore() ? ompResult(result) : result);
 		},
 	};
 }
@@ -122,7 +125,7 @@ export default async function bornNative(omp) {
 					];
 		});
 	}
-	function bindings(parentToolCallId, ctx, mode) {
+	function bindings(parentToolCallId, ctx, mode, source) {
 		const tools = programTools();
 		let scope = toolSession;
 		if (mode === "snapshot") {
@@ -159,12 +162,15 @@ export default async function bornNative(omp) {
 					typeof value === "string"
 						? value
 						: (value?.text ?? JSON.stringify(value));
+				const { structuredContent = value } = value?.details ?? {};
 				return {
 					content: [
 						{ type: "text", text },
 						...(value?.images ?? []).map((i) => ({ ...i, type: "image" })),
 					],
-					structuredContent: value,
+					...(source === "omp"
+						? { details: value?.details }
+						: { structuredContent }),
 					isError: value?.hasError === true,
 				};
 			},
@@ -261,6 +267,12 @@ export default async function bornNative(omp) {
 						omp.extension.tools.delete(name);
 					throw new Error(`OMP did not accept ${name}`);
 				}
+				// The OMP extension wrapper omits the programmatic flag from ExtensionContext.
+				const execute = installed.execute.bind(installed);
+				installed.execute = (id, args, signal, update, context) =>
+					programmatic.run(context?.programmatic === true, () =>
+						execute(id, args, signal, update, context),
+					);
 				owned.set(name, {
 					original,
 					installed,

@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { ProgramCalls, programCatalog, programTools } from "./program.ts";
 import { record, type Settings, shellSelection } from "./settings.ts";
 import type {
 	Confirm,
 	ConsumerModel,
+	Content,
 	Deliver,
 	NativeTool,
 	Notice,
@@ -18,6 +20,7 @@ async function start(
 	env: NodeJS.ProcessEnv,
 	deliver: Deliver | undefined,
 ) {
+	const programs = new ProgramCalls();
 	const updates = new Map<string, Update>(),
 		confirmations = new Map<string, Confirm>();
 	const worker = fileURLToPath(
@@ -31,6 +34,11 @@ async function start(
 		(m) => {
 			const p = m.params;
 			if (!record(p)) return;
+			programs.receive(m, rpc);
+			if (m.method === "program/end") {
+				programs.scopes.delete(String(p.token));
+				return;
+			}
 			if (
 				m.method === "notice" &&
 				typeof p.kind === "string" &&
@@ -58,6 +66,7 @@ async function start(
 			}
 		},
 	);
+	void rpc.closed.then(() => programs.close());
 	const catalogs = new Map<string | undefined, Promise<unknown>>();
 	return {
 		rpc,
@@ -77,8 +86,40 @@ async function start(
 				(t): NativeTool => ({
 					...t,
 					disconnected: () => rpc.disconnected,
+					...(t.category === "codemode" && {
+						bindings: "snapshot" as const,
+						async describe(
+							tools: Parameters<typeof programTools>[0],
+							direct: readonly string[],
+						) {
+							const guides = (await rpc.request("tools/describe", {
+								name: t.name,
+								tools: programTools(tools),
+							})) as Record<string, string>;
+							return {
+								[t.name]: [
+									guides[t.name],
+									programCatalog(tools.filter((t) => !direct.includes(t.name))),
+								]
+									.filter(Boolean)
+									.join("\n\n"),
+							};
+						},
+					}),
 					async call(args, signal, context) {
 						const token = randomUUID();
+						const program = context?.program,
+							files: Content[] = [];
+						if (t.category === "codemode" && !program)
+							throw new Error("OMP eval needs this host's program bindings");
+						if (program)
+							programs.scopes.set(token, {
+								program,
+								signal,
+								files,
+								details: true,
+							});
+						let background = false;
 						if (context?.update) updates.set(token, context.update);
 						if (context?.confirm) confirmations.set(token, context.confirm);
 						try {
@@ -88,6 +129,7 @@ async function start(
 									token,
 									name: t.name,
 									args,
+									...(program && { tools: programTools(program.tools) }),
 									model,
 									observe: !!context?.update,
 									confirm: !!context?.confirm,
@@ -99,6 +141,17 @@ async function start(
 							if (!record(r) || !Array.isArray(r.content))
 								throw new Error(`OMP returned no result for ${t.name}`);
 							const { sharedDisplayText, ...value } = r;
+							background = !!(
+								program &&
+								record(value.details) &&
+								record(value.details.async) &&
+								value.details.async.jobId
+							);
+							if (background) {
+								const scope = programs.scopes.get(token);
+								if (scope) scope.signal = undefined;
+							}
+							if (files.length) value.content = [...r.content, ...files];
 							if (
 								sharedDisplayText &&
 								context?.programValue &&
@@ -116,6 +169,7 @@ async function start(
 												typeof r.details.error === "string"))),
 							} as Result;
 						} finally {
+							if (!background) programs.scopes.delete(token);
 							updates.delete(token);
 							confirmations.delete(token);
 						}

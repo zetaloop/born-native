@@ -4,6 +4,9 @@ import { validateAgentToolArguments } from "@oh-my-pi/pi-agent-core";
 import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema/wire";
 import { classifyModel } from "@oh-my-pi/pi-catalog/identity";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
+import { evalBindings } from "./omp-eval.mjs";
+import { programClient } from "./program-worker.mjs";
+import { ompResult } from "./source.ts";
 import { serve } from "./worker.mjs";
 
 const categories = new Map(
@@ -20,6 +23,7 @@ const categories = new Map(
 		web_search: "search",
 		bash: "shell",
 		wait: "shell",
+		eval: "codemode",
 	}),
 );
 const form = (t) => ({
@@ -63,6 +67,32 @@ async function open(sdk, send) {
 		.map((n) => session.getToolByName(n)?.session)
 		.find((t) => t?.toolRegistry instanceof Map);
 	if (!base) throw new Error("OMP did not expose its tool session");
+	const programs = programClient(send);
+	base.getEvalPreludes = base.getAdvertisedEvalPreludes = () => [];
+	const bridge = evalBindings(session, base, () => {
+		const { token, tools } = scope.getStore();
+		return (name) => {
+			const declared = tools.find((t) => t.name === name);
+			if (!declared) return;
+			return {
+				name,
+				parameters: declared.parameters,
+				...(declared.grammar && {
+					customFormat: { syntax: "lark", definition: declared.grammar },
+				}),
+				execute: async (_id, args, signal) =>
+					ompResult(await programs.call(token, name, args, signal)),
+			};
+		};
+	});
+	const active = base.isToolActive;
+	base.isToolActive = (name) =>
+		name === "wait" && scope.getStore()?.tools
+			? scope.getStore().tools.some((t) => t.name === "wait")
+			: active?.(name);
+	const advertised = base.getAdvertisedEvalToolNames;
+	base.getAdvertisedEvalToolNames = () =>
+		scope.getStore()?.tools?.map((t) => t.name) ?? advertised?.();
 	const sourceModel = base.getActiveModel,
 		sourceName = base.getActiveModelString;
 	base.getActiveModelString = () => {
@@ -115,6 +145,10 @@ async function open(sdk, send) {
 	}
 	return {
 		receive(m) {
+			if (m.method === "nested/result") {
+				programs.result(m);
+				return true;
+			}
 			if (m.method !== "decision") return false;
 			approvals.get(m.id)?.resolve(m.params.approved);
 			return true;
@@ -137,7 +171,7 @@ async function open(sdk, send) {
 					if (method === "tools/list")
 						return session.getEnabledToolNames().flatMap((name) => {
 							const t = native(name);
-							if (!t) return [];
+							if (!t || (name === "eval" && !bridge)) return [];
 							return [
 								{
 									name,
@@ -151,6 +185,10 @@ async function open(sdk, send) {
 							];
 						});
 					const t = native(p.name);
+					if (method === "tools/describe" && t?.name === "eval")
+						return {
+							eval: `${t.description}\nUse the eval read() helper for help:// topics.`,
+						};
 					if (method !== "tools/call" || !t)
 						throw new Error(`Unknown OMP tool: ${p.name}`);
 					const args = validateAgentToolArguments(
@@ -171,6 +209,17 @@ async function open(sdk, send) {
 							: undefined,
 						base.getToolContext?.(),
 					);
+					const job = t.name === "eval" && result.details?.async?.jobId;
+					if (job) {
+						const manager = base.asyncJobManager;
+						const done = () => {
+							if (manager.getJob(job)?.status === "running") return;
+							off();
+							send({ method: "program/end", params: { token: p.token } });
+						};
+						const off = manager.onJobSettled(done);
+						done();
+					}
 					if (
 						p.name === "web_search" &&
 						!p.structured &&
@@ -205,6 +254,8 @@ async function open(sdk, send) {
 			);
 		},
 		async close() {
+			programs.close();
+			bridge?.close();
 			unsubscribe();
 			for (const p of approvals.values()) p.resolve(false);
 			await session.dispose();

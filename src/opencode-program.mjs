@@ -153,6 +153,8 @@ export const programFor = (snapshot, groups, registered, slots) =>
 								call: { id: `${call.id}/${++seq}`, name, input },
 							})
 							.pipe(Effect.provideService(background, undefined));
+						if (!routed.has(name))
+							throw new Error(`No program binding for ${name}`);
 						const r = await run(
 							Effect.scoped(
 								target
@@ -161,6 +163,16 @@ export const programFor = (snapshot, groups, registered, slots) =>
 											tool: target,
 										})
 									: operation,
+							).pipe(
+								Effect.catchTag("Tool.Error", (error) =>
+									error.error
+										? Effect.fail(error)
+										: Effect.succeed({
+												content: [{ type: "text", text: error.message }],
+												metadata: error.metadata,
+												isError: true,
+											}),
+								),
 							),
 							{ signal },
 						);
@@ -185,7 +197,12 @@ export const programFor = (snapshot, groups, registered, slots) =>
 							}
 							throw new Error(`Unsupported OpenCode program result: ${b.type}`);
 						});
-						return { content, structuredContent: r.output };
+						return {
+							content,
+							structuredContent: r.output,
+							details: r.metadata,
+							isError: r.isError,
+						};
 					},
 				};
 			},
