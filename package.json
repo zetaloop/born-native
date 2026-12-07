@@ -33,10 +33,11 @@
 		]
 	},
 	"scripts": {
-		"build": "node --use-env-proxy scripts/protocol.mjs && tsc -p tsconfig.build.json",
+		"protocol": "node --use-env-proxy scripts/protocol.mjs",
+		"build": "pnpm protocol && tsc -p tsconfig.build.json",
 		"prepack": "pnpm build",
 		"format": "biome check --write .",
-		"check": "biome check --error-on-warnings . && tsc --noEmit"
+		"check": "biome check --error-on-warnings . && pnpm protocol --if-missing && tsc --noEmit"
 	},
 	"dsh": {
 		"bundle": {
