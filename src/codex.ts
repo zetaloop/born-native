@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempDisposable, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { batch } from "./batch.ts";
 import { CodexHandles } from "./codex-handles.ts";
 import { commandOutput } from "./codex-output.ts";
 import type { codexProgram } from "./codex-program.ts";
@@ -19,6 +20,8 @@ import type {
 } from "./source.ts";
 
 interface Invocation {
+	unwatch?: () => void;
+	complete?: () => void;
 	id: string;
 	item?: Record<string, unknown>;
 	sent?: boolean;
@@ -40,7 +43,7 @@ interface Invocation {
 	history?: ConversationText[];
 	update?: Update;
 	confirm?: Confirm;
-	done: PromiseWithResolvers<void>;
+	signal?: AbortSignal;
 }
 
 const toolCategories = {
@@ -61,7 +64,8 @@ async function start(
 	server: ReturnType<typeof codexServer>,
 	handles: ReturnType<CodexHandles["session"]>,
 ) {
-	let active: Invocation | undefined;
+	let calls: Invocation[] = [];
+	let completion: PromiseWithResolvers<void> | undefined;
 	let threadId: string;
 	let slug: string;
 	const valueModel = "born-native-program";
@@ -78,16 +82,16 @@ async function start(
 		headers,
 		signal,
 	) => {
+		const first = calls[0];
 		const pathname = path.split("?")[0];
 		if (
 			pathname === "/v1/alpha/search" &&
 			route &&
-			active?.item?.namespace === "web"
+			first?.item?.namespace === "web"
 		) {
 			// The private thread also contains our tool-discovery and dispatch turns.
 			// Only the consumer's messages belong in the search request.
-			const users =
-				active.history?.filter((m) => m.role === "user").length ?? 0;
+			const users = first.history?.filter((m) => m.role === "user").length ?? 0;
 			if (!users) body.input = null;
 			else if (users === 1 && Array.isArray(body.input))
 				body.input = body.input.slice(
@@ -95,7 +99,7 @@ async function start(
 				);
 			return route.forward(path, body, headers, signal);
 		}
-		if (pathname !== "/v1/responses" || !active)
+		if (pathname !== "/v1/responses" || !first)
 			throw new Error(`Unexpected Codex request: ${path}`);
 		if (!declarations.length && Array.isArray(body.tools)) {
 			declarations = body.tools
@@ -229,123 +233,113 @@ async function start(
 					];
 				});
 		}
-		let item: Record<string, unknown> = {
-			type: "message",
-			role: "assistant",
-			id: `msg_${randomUUID()}`,
-			content: [{ type: "output_text", text: "Done" }],
-		};
-		if (active.item && !active.sent) {
-			item = active.value
-				? {
-						type: "custom_tool_call",
-						name: "exec",
-						call_id: active.id,
-						input: `const value = await tools[${JSON.stringify(active.value.name)}](${JSON.stringify(active.value.input)}); await tools.${receiver}({value});`,
-					}
-				: { ...active.item, call_id: active.id };
-			active.sent = true;
-		} else if (active.item) {
-			const output = Array.isArray(body.input)
-				? body.input.findLast(
-						(v: unknown) =>
-							record(v) &&
-							v.call_id === (active?.observation ?? active?.id) &&
-							(v.type === "function_call_output" ||
-								v.type === "custom_tool_call_output"),
-					)?.output
-				: undefined;
-			if (active.value) {
-				if (!active.captured) {
-					const head =
-						Array.isArray(output) && record(output[0])
-							? output[0].text
-							: output;
-					const cell =
-						typeof head === "string"
-							? /^Script running with cell ID ([^\r\n]+)/.exec(head)?.[1]
-							: undefined;
-					if (cell) {
-						active.observation = randomUUID();
-						item = {
-							type: "function_call",
-							name: "wait",
-							call_id: active.observation,
-							arguments: JSON.stringify({ cell_id: cell }),
-						};
-					} else {
-						const failure = Array.isArray(output)
-							? output
-									.filter(record)
-									.map((b) => b.text)
-									.filter(Boolean)
-									.join("\n")
-							: String(output);
-						active.result = { content: [{ type: "text", text: failure }] };
-						active.failed = true;
-					}
-				}
-			} else if (typeof output === "string")
-				active.result = { content: [{ type: "text", text: output }] };
-			else if (Array.isArray(output))
-				active.result = {
-					content: output.map((block) => {
-						if (record(block)) {
-							if (typeof block.text === "string")
-								return { type: "text", text: block.text };
-							if (
-								block.type === "input_image" &&
-								typeof block.image_url === "string"
-							) {
-								const prefix = /^data:(image\/[\w.+-]+);base64,/.exec(
-									block.image_url,
-								);
-								if (prefix?.[1])
-									return {
-										type: "image",
-										mimeType: prefix[1],
-										data: block.image_url.slice(prefix[0].length),
-									};
-							}
+		const items: Record<string, unknown>[] = [];
+		for (const active of calls) {
+			if (!active.sent && active.signal?.aborted) continue;
+			let item: Record<string, unknown> | undefined;
+			if (active.item && !active.sent) {
+				item = active.value
+					? {
+							type: "custom_tool_call",
+							name: "exec",
+							call_id: active.id,
+							input: `const value = await tools[${JSON.stringify(active.value.name)}](${JSON.stringify(active.value.input)}); await tools.${receiver}({value});`,
 						}
-						throw new Error("Unexpected Codex tool content");
-					}),
-				};
-			if (
-				!active.value &&
-				(active.item.namespace === "web" || active.item.name === "view_image")
-			)
-				active.failed = typeof output === "string";
-			if (
-				!active.value &&
-				(active.item.name === "write_stdin" ||
-					active.item.name === "exec_command") &&
-				typeof output === "string"
-			) {
-				const status = commandOutput(output);
-				active.failed =
-					!status || (status.exitCode !== undefined && status.exitCode !== 0);
-				if (status?.sessionId && active.process) {
-					processes.set(status.sessionId, active.process);
-					const id = handles.publish(status.sessionId);
-					if (id !== status.sessionId && active.result)
-						active.result.content = [
-							{
-								type: "text",
-								text: output.replace(
-									`Process running with session ID ${status.sessionId}`,
-									`Process running with session ID ${id}`,
-								),
-							},
-						];
-				} else if (status?.exitCode !== undefined && active.sessionId)
-					processes.delete(active.sessionId);
+					: { ...active.item, call_id: active.id };
+				active.sent = true;
+			} else if (active.item) {
+				const output = Array.isArray(body.input)
+					? body.input.findLast(
+							(v: unknown) =>
+								record(v) &&
+								v.call_id === (active?.observation ?? active?.id) &&
+								(v.type === "function_call_output" ||
+									v.type === "custom_tool_call_output"),
+						)?.output
+					: undefined;
+				if (active.value) {
+					if (!active.captured) {
+						const head =
+							Array.isArray(output) && record(output[0])
+								? output[0].text
+								: output;
+						const cell =
+							typeof head === "string"
+								? /^Script running with cell ID ([^\r\n]+)/.exec(head)?.[1]
+								: undefined;
+						if (cell) {
+							active.observation = randomUUID();
+							item = {
+								type: "function_call",
+								name: "wait",
+								call_id: active.observation,
+								arguments: JSON.stringify({ cell_id: cell }),
+							};
+						} else {
+							const failure = Array.isArray(output)
+								? output
+										.filter(record)
+										.map((b) => b.text)
+										.filter(Boolean)
+										.join("\n")
+								: String(output);
+							active.result = { content: [{ type: "text", text: failure }] };
+							active.failed = true;
+						}
+					}
+				} else if (typeof output === "string")
+					active.result = { content: [{ type: "text", text: output }] };
+				else if (Array.isArray(output))
+					active.result = {
+						content: output.map((block) => {
+							if (record(block)) {
+								if (typeof block.text === "string")
+									return { type: "text", text: block.text };
+								if (
+									block.type === "input_image" &&
+									typeof block.image_url === "string"
+								) {
+									const prefix = /^data:(image\/[\w.+-]+);base64,/.exec(
+										block.image_url,
+									);
+									if (prefix?.[1])
+										return {
+											type: "image",
+											mimeType: prefix[1],
+											data: block.image_url.slice(prefix[0].length),
+										};
+								}
+							}
+							throw new Error("Unexpected Codex tool content");
+						}),
+					};
+				if (
+					!active.value &&
+					(active.item.namespace === "web" || active.item.name === "view_image")
+				)
+					active.failed = typeof output === "string";
+				if (
+					!active.value &&
+					(active.item.name === "write_stdin" ||
+						active.item.name === "exec_command") &&
+					typeof output === "string"
+				) {
+					commandResult(active, output);
+				}
 			}
+			if (item) items.push(item);
 		}
+		if (!items.length)
+			items.push({
+				type: "message",
+				role: "assistant",
+				id: `msg_${randomUUID()}`,
+				content: [{ type: "output_text", text: "Done" }],
+			});
 		const id = `resp_${randomUUID()}`;
 		const events = [
 			{ type: "response.created", response: { id } },
-			{ type: "response.output_item.done", item },
+			...items.map((item) => ({ type: "response.output_item.done", item })),
 			{
 				type: "response.completed",
 				response: {
@@ -359,47 +353,67 @@ async function start(
 			body: events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""),
 		};
 	};
+	function commandResult(active: Invocation, output: string) {
+		active.result = { content: [{ type: "text", text: output }] };
+		const status = commandOutput(output);
+		active.failed =
+			!status || (status.exitCode !== undefined && status.exitCode !== 0);
+		if (status?.sessionId && active.process) {
+			processes.set(status.sessionId, active.process);
+			const id = handles.publish(status.sessionId);
+			if (id !== status.sessionId && active.result)
+				active.result.content = [
+					{
+						type: "text",
+						text: output.replace(
+							`Process running with session ID ${status.sessionId}`,
+							`Process running with session ID ${id}`,
+						),
+					},
+				];
+		} else if (status?.exitCode !== undefined && active.sessionId)
+			processes.delete(active.sessionId);
+	}
+	function reply(call: Invocation): Result {
+		return {
+			...(call.result ?? { content: [] }),
+			...(call.details && { details: call.details }),
+			...(call.failed && { isError: true }),
+		};
+	}
 	async function turn(
-		item?: Record<string, unknown>,
+		entries: Invocation[],
 		signal?: AbortSignal,
-		confirm?: Confirm,
-		history?: ConversationText[],
-		update?: Update,
-		value?: Invocation["value"],
-	): Promise<Result> {
+	): Promise<Result[]> {
 		signal?.throwIfAborted();
 		if (closed) throw new Error("Codex session is closed");
-		const call: Invocation = {
-			id: randomUUID(),
-			output: "",
-			done: Promise.withResolvers<void>(),
-			failed: item?.name === "apply_patch",
-			...(item && { item }),
-			...(value && { value }),
-			...(confirm && { confirm }),
-			...(history && { history }),
-			...(update && { update }),
-		};
-		if (
-			(item?.name === "exec_command" || item?.name === "write_stdin") &&
-			typeof item.arguments === "string"
-		) {
-			const args = JSON.parse(item.arguments);
-			if (item.name === "exec_command")
-				call.process = { callId: call.id, command: args.cmd };
-			else {
-				call.sessionId = String(args.session_id);
-				const original = processes.get(call.sessionId);
-				if (original) {
-					call.process = original;
-					call.details = { command: original.command };
-					call.update?.({ content: [], details: call.details });
+		calls = entries.filter((c) => !c.signal?.aborted);
+		const first = calls[0];
+		if (!first) return entries.map(() => ({ content: [] }));
+		const { item, value, history } = first;
+		for (const call of calls) {
+			const item = call.item;
+			if (
+				(item?.name === "exec_command" || item?.name === "write_stdin") &&
+				typeof item.arguments === "string"
+			) {
+				const args = JSON.parse(item.arguments);
+				if (item.name === "exec_command")
+					call.process = { callId: call.id, command: args.cmd };
+				else {
+					call.sessionId = String(args.session_id);
+					const original = processes.get(call.sessionId);
+					if (original) {
+						call.process = original;
+						call.details = { command: original.command };
+						call.update?.({ content: [], details: call.details });
+					}
 				}
 			}
 		}
-		active = call;
+		completion = Promise.withResolvers<void>();
 		// The process can exit before the turn/start response arrives.
-		void call.done.promise.catch(() => {});
+		void completion.promise.catch(() => {});
 		let turnId: unknown;
 		const interrupt = () => {
 			if (turnId)
@@ -437,20 +451,32 @@ async function start(
 			if (record(started) && record(started.turn)) turnId = started.turn.id;
 			signal?.addEventListener("abort", interrupt, { once: true });
 			if (signal?.aborted) interrupt();
-			await call.done.promise;
+			await completion.promise;
 			signal?.throwIfAborted();
-			if (item && !call.result)
-				throw new Error(`Codex returned no tool result for ${item.name}`);
-			return {
-				...(call.result ?? { content: [] }),
-				...(call.details && { details: call.details }),
-				...(call.failed && { isError: true }),
-			};
+			return entries.map((call) => {
+				if (call.item && !call.result && !call.signal?.aborted)
+					throw new Error(
+						`Codex returned no tool result for ${call.item.name}`,
+					);
+				return reply(call);
+			});
 		} finally {
 			signal?.removeEventListener("abort", interrupt);
-			active = undefined;
+			for (const c of calls) c.unwatch?.();
+			calls = [];
+			completion = undefined;
 		}
 	}
+	function schedule(entries: Invocation[], signal?: AbortSignal) {
+		const next = queue.then(() => turn(entries, signal));
+		queue = next.catch(() => {});
+		return next;
+	}
+	const direct = batch<Invocation, Result>((entries, signal, complete) => {
+		for (const [i, c] of entries.entries())
+			c.complete = () => complete(i, reply(c));
+		return schedule(entries, signal);
+	});
 	function enqueue(
 		item: Record<string, unknown>,
 		signal?: AbortSignal,
@@ -459,15 +485,74 @@ async function start(
 		update?: Update,
 		value?: Invocation["value"],
 	) {
-		const next = queue.then(() =>
-			turn(item, signal, confirm, history, update, value),
-		);
-		queue = next.catch(() => {});
-		return next;
+		const call: Invocation = {
+			id: randomUUID(),
+			item,
+			output: "",
+			failed: item.name === "apply_patch",
+			...(value && { value }),
+			...(signal && { signal }),
+			...(confirm && { confirm }),
+			...(history && { history }),
+			...(update && { update }),
+		};
+		if (!value && mode === "tools" && item.name !== "apply_patch")
+			return direct(
+				call,
+				signal,
+				item.name === "write_stdin"
+					? String(JSON.parse(String(item.arguments)).session_id)
+					: undefined,
+			);
+		void direct.flush();
+		return schedule([call], signal).then(([r]) => r as Result);
 	}
 	async function respond(message: Record<string, unknown>) {
 		const params = record(message.params) ? message.params : {};
 		const item = record(params.item) ? params.item : {};
+		if (
+			message.method === "rawResponseItem/completed" &&
+			item.type === "function_call_output" &&
+			typeof item.output === "string"
+		) {
+			const c = calls.find((c) => c.id === item.call_id);
+			if (
+				c?.complete &&
+				(c.item?.name === "exec_command" || c.item?.name === "write_stdin")
+			) {
+				c.unwatch?.();
+				commandResult(c, item.output);
+				c.complete();
+			}
+			return;
+		}
+		const id = item.id ?? params.itemId ?? params.callId;
+		const active =
+			calls.length === 1
+				? calls[0]
+				: calls.find((c) => c.id === id || c.process?.callId === id);
+		if (
+			message.method === "item/started" &&
+			active?.item?.name === "exec_command" &&
+			active.signal &&
+			item.type === "commandExecution" &&
+			item.source === "unifiedExecStartup" &&
+			typeof item.processId === "string"
+		) {
+			const { signal } = active;
+			const turn = completion;
+			const stop = () => {
+				void rpc
+					.request("thread/backgroundTerminals/terminate", {
+						threadId,
+						processId: item.processId,
+					})
+					.catch((error) => turn?.reject(error));
+			};
+			signal.addEventListener("abort", stop, { once: true });
+			active.unwatch = () => signal.removeEventListener("abort", stop);
+			if (signal.aborted) stop();
+		}
 		if (
 			message.method === "item/tool/call" &&
 			params.tool === receiver &&
@@ -504,9 +589,9 @@ async function start(
 		) {
 			active.nativeId = item.id;
 		} else if (message.method === "turn/completed" && record(params.turn)) {
-			if (params.turn.status === "completed") active?.done.resolve();
+			if (params.turn.status === "completed") completion?.resolve();
 			else
-				active?.done.reject(
+				completion?.reject(
 					new Error(
 						record(params.turn.error)
 							? String(params.turn.error.message)
@@ -597,7 +682,7 @@ async function start(
 	const channel = await server.open(mode, {
 		http,
 		message: respond,
-		fail: (e) => active?.done.reject(e),
+		fail: (e) => completion?.reject(e),
 	});
 	const { rpc } = channel;
 	function disconnected() {
@@ -672,6 +757,7 @@ async function start(
 			);
 			return await rpc.request("thread/start", {
 				ephemeral: true,
+				...(mode === "tools" && { experimentalRawEvents: true }),
 				cwd,
 				model: slug,
 				modelProvider: route?.provider ?? "born_native",
@@ -708,7 +794,7 @@ async function start(
 			throw new Error("Codex did not open an ephemeral thread");
 		threadId = started.thread.id;
 		channel.bind(threadId);
-		await turn();
+		await turn([{ id: randomUUID(), output: "" }]);
 		if (mode === "program") await detach();
 		return { tools: declarations, disconnected, close };
 	} catch (error) {
