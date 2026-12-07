@@ -43,16 +43,12 @@ export function createSources(
 	};
 }
 
-export async function discover(
+function selectTools(
 	source: string,
-	adapter: Source | undefined,
-	cwd: string,
+	available: NativeTool[],
 	choices: Choice[],
-	model?: ModelLookup,
 	normalize = (name: string) => name,
 ) {
-	if (!adapter) throw new Error(`Unknown tool source: ${source}`);
-	const available = await adapter.tools(cwd, choices, model);
 	const selected = new Set<NativeTool>();
 	const aliases = new Map<string, string>();
 	for (const { category, name, alias } of choices) {
@@ -73,36 +69,33 @@ export async function discover(
 			aliases.set(name, alias);
 		}
 	}
-	return {
-		source,
-		selected: Array.from(selected, (tool): SelectedTool => {
-			const nativeName = tool.name,
-				name = normalize(
-					aliases.get(nativeName) ?? nativeName.replaceAll(".", "_"),
-				);
-			return {
-				...tool,
-				source,
-				name,
-				nativeName,
-				async call(args, signal, context) {
-					const scope = programValue.getStore();
-					if (
-						scope?.source !== source ||
-						scope.name !== name ||
-						tool.category === "codemode"
-					)
-						return tool.call(args, signal, context);
-					const result = await tool.call(args, signal, {
-						...context,
-						programValue: true,
-					});
-					scope.encoded = true;
-					return result;
-				},
-			};
-		}),
-	};
+	return Array.from(selected, (tool): SelectedTool => {
+		const nativeName = tool.name,
+			name = normalize(
+				aliases.get(nativeName) ?? nativeName.replaceAll(".", "_"),
+			);
+		return {
+			...tool,
+			source,
+			name,
+			nativeName,
+			async call(args, signal, context) {
+				const scope = programValue.getStore();
+				if (
+					scope?.source !== source ||
+					scope.name !== name ||
+					tool.category === "codemode"
+				)
+					return tool.call(args, signal, context);
+				const result = await tool.call(args, signal, {
+					...context,
+					programValue: true,
+				});
+				scope.encoded = true;
+				return result;
+			},
+		};
+	});
 }
 
 /** Resolve references against the tools admitted together, including names normalized by the host. */
@@ -164,6 +157,28 @@ export async function catalogs(
 	const plan = selections(settings, provider);
 	let modelInfo: Promise<Awaited<ReturnType<ModelLookup>>> | undefined;
 	const lookup = model && (() => (modelInfo ??= Promise.resolve().then(model)));
+	const choicesBySource = Map.groupBy(
+		[...plan.values()].flat(),
+		(c) => c.source,
+	);
+	const listings = new Map<string, Promise<NativeTool[]>>();
+	function available(source: string, category: Category) {
+		const adapter = Object.hasOwn(sources, source) && sources[source];
+		if (!adapter) throw new Error(`Unknown tool source: ${source}`);
+		const channel = adapter.channel?.(category);
+		const key = JSON.stringify([source, channel]);
+		let tools = listings.get(key);
+		if (!tools) {
+			const choices = choicesBySource.get(source) ?? [];
+			tools = adapter.tools(
+				cwd,
+				choices.filter((c) => adapter.channel?.(c.category) === channel),
+				lookup,
+			);
+			listings.set(key, tools);
+		}
+		return tools;
+	}
 	return Promise.all(
 		Array.from(plan, async ([category, choices]) => {
 			const builtin = choices.filter((choice) => choice.source === "builtin");
@@ -177,16 +192,15 @@ export async function catalogs(
 						const label = `${source}/${category}`;
 						pending?.add(label);
 						try {
-							return (
-								await discover(
-									source,
-									Object.hasOwn(sources, source) ? sources[source] : undefined,
-									cwd,
-									group,
-									lookup,
-									normalize,
-								)
-							).selected;
+							const tools = await available(source, category);
+							const shells =
+								category === "shell" && sources[source]?.shells?.(group);
+							return selectTools(
+								source,
+								shells ? shells.select(tools) : tools,
+								group,
+								normalize,
+							);
 						} finally {
 							pending?.delete(label);
 						}

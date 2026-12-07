@@ -5,6 +5,7 @@ import type { NativeTool, Source } from "./source.ts";
 export function reconnect(source: Source): Source {
 	let closed = false;
 	return {
+		...source,
 		async tools(cwd, choices, model) {
 			if (closed) throw new Error("Tool source is closed");
 			const load = () => source.tools(cwd, choices, model);

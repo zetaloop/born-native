@@ -133,7 +133,8 @@ export function omp(
 ): Source {
 	const sessions = new Map<string, ReturnType<typeof start>>();
 	return {
-		async tools(cwd, choices, lookup) {
+		shells: (choices) => shellSelection(choices, settings.shell),
+		async tools(cwd, _choices, lookup) {
 			let worker = sessions.get(cwd);
 			if (
 				worker &&
@@ -168,7 +169,7 @@ export function omp(
 				}
 				throw e;
 			}
-			return shellSelection(choices, settings.shell).select(tools);
+			return tools;
 		},
 		async close() {
 			await Promise.all(

@@ -13,7 +13,15 @@ export function pi(
 	const catalogs = new WeakMap<Stdio, Promise<unknown>>();
 	const updates = new Map<string, Update>();
 	const programs = new ProgramCalls();
+	const selection = (choices: Parameters<typeof shellSelection>[0]) =>
+		shellSelection(
+			choices,
+			settings.shell,
+			{ bash: "bash", zsh: "bash", pwsh: "powershell" },
+			"bash",
+		);
 	return {
+		shells: selection,
 		async tools(cwd, choices, model) {
 			let worker = workers.get(cwd);
 			if (!worker || worker.disconnected) {
@@ -40,13 +48,8 @@ export function pi(
 			}
 			const specs = await catalog;
 			if (!Array.isArray(specs)) throw new Error("Invalid Pi tool catalog");
-			const shells = shellSelection(
-				choices,
-				settings.shell,
-				{ bash: "bash", zsh: "bash", pwsh: "powershell" },
-				"bash",
-			);
-			return shells.select(specs).map(
+			const shells = selection(choices);
+			return specs.map(
 				(t): NativeTool => ({
 					...t,
 					disconnected: () => rpc.disconnected,

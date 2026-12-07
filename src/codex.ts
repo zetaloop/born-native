@@ -725,6 +725,8 @@ export function codex(
 	const servers = new Map<string, ReturnType<typeof codexServer>>();
 	const handles = new Map<string, CodexHandles>();
 	return {
+		channel: (category) =>
+			category === "search" || category === "codemode" ? category : "tools",
 		async tools(cwd, choices) {
 			const groups = Map.groupBy(choices, ({ category }) =>
 				category === "search"

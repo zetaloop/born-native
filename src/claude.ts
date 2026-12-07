@@ -194,55 +194,82 @@ export function claude(
 	environment = () => process.env,
 	deliver?: Deliver,
 ): Source {
-	const connections = new Map<string, ReturnType<typeof connect>>();
+	const directories = new Map<
+		string,
+		Map<Shell | undefined, ReturnType<typeof connect>>
+	>();
 	const owners = new Map<string, Map<string, NativeTool>>();
-	async function connection(cwd: string, shell?: Shell) {
-		const key = JSON.stringify([cwd, shell]);
-		let promise = connections.get(key);
+	async function connection(
+		cwd: string,
+		connections: Map<Shell | undefined, ReturnType<typeof connect>>,
+		shell?: Shell,
+	) {
+		let promise = connections.get(shell);
 		if (
 			promise &&
 			(await promise).disconnected() &&
-			connections.get(key) === promise
+			connections.get(shell) === promise
 		)
-			connections.delete(key);
-		promise = connections.get(key);
+			connections.delete(shell);
+		promise = connections.get(shell);
 		if (!promise) {
 			const tasks = owners.get(cwd) ?? new Map<string, NativeTool>();
 			owners.set(cwd, tasks);
 			promise = connect(cwd, shell, environment(), deliver, tasks).catch(
 				(error) => {
-					if (connections.get(key) === promise) connections.delete(key);
+					if (connections.get(shell) === promise) connections.delete(shell);
 					throw error;
 				},
 			);
-			connections.set(key, promise);
+			connections.set(shell, promise);
 		}
 		return promise;
 	}
 	return {
+		shells: (choices) => shellSelection(choices, settings.shell, shells),
 		async tools(cwd, choices) {
+			const connections =
+				directories.get(cwd) ??
+				new Map<Shell | undefined, ReturnType<typeof connect>>();
+			directories.set(cwd, connections);
 			const result = new Map<string, NativeTool>();
 			const selected = shellSelection(choices, settings.shell, shells);
-			if (
-				choices.some((c) => c.category !== "shell") ||
-				!selected.requested.size
-			)
-				for (const t of (await connection(cwd)).tools) result.set(t.name, t);
-			for (const [name, shell] of selected.requested) {
-				for (const tool of (await connection(cwd, shell)).tools)
-					if (
-						tool.name === name ||
-						(shell && (tool.name === "TaskStop" || tool.name === "Monitor"))
-					)
-						result.set(tool.name, tool);
+			const interpreters = [...selected.requested.values()].filter(
+				(s) => s !== undefined,
+			);
+			if (choices.some((c) => c.category !== "shell")) {
+				let primary: Awaited<ReturnType<typeof connect>> | undefined;
+				for (const p of connections.values()) {
+					const existing = await p;
+					if (!existing.disconnected()) {
+						primary = existing;
+						break;
+					}
+				}
+				primary ??= await connection(cwd, connections, interpreters[0]);
+				for (const t of primary.tools)
+					if (t.category !== "shell") result.set(t.name, t);
 			}
-			return selected.select([...result.values()]);
+			if (choices.some((c) => c.category === "shell")) {
+				for (const shell of interpreters.length ? interpreters : [undefined])
+					for (const tool of (await connection(cwd, connections, shell)).tools)
+						if (
+							tool.category === "shell" &&
+							(!shell ||
+								!Object.values(shells).includes(tool.name) ||
+								tool.name === shells[shell])
+						)
+							result.set(tool.name, tool);
+			}
+			return [...result.values()];
 		},
 		async close() {
 			await Promise.all(
-				[...connections.values()].map(async (p) => (await p).close()),
+				[...directories.values()].flatMap((connections) =>
+					[...connections.values()].map(async (p) => (await p).close()),
+				),
 			);
-			connections.clear();
+			directories.clear();
 			owners.clear();
 		},
 	};

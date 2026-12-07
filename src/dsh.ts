@@ -200,7 +200,10 @@ export function dsh(
 	deliver?: Deliver,
 ): Source {
 	const sessions = new Map<string, ReturnType<typeof start>>();
+	const jobs = new Map<string, Map<string, NativeTool[]>>();
 	return {
+		channel: (category) => (category === "codemode" ? "program" : "tools"),
+		shells: (choices) => shellSelection(choices, settings.shell),
 		async tools(cwd, choices, model) {
 			const shells = shellSelection(choices, settings.shell);
 			const profiles = (["bash", "pwsh"] as const).filter((s) =>
@@ -238,11 +241,38 @@ export function dsh(
 					}
 					throw error;
 				});
-			return shells.select(tools);
+			if (program) return tools;
+			const owners = jobs.get(cwd) ?? new Map<string, NativeTool[]>();
+			jobs.set(cwd, owners);
+			return tools.map((tool) =>
+				tool.category !== "shell"
+					? tool
+					: ({
+							...tool,
+							async call(args, signal, context) {
+								const id = args.job_id;
+								if (
+									(tool.name === "job_output" || tool.name === "job_kill") &&
+									typeof id === "string"
+								) {
+									const owner = owners
+										.get(id)
+										?.find((t) => t.name === tool.name);
+									if (owner) return owner.call(args, signal, context);
+								}
+								const result = await tool.call(args, signal, context);
+								const value = result.structuredContent ?? result.details;
+								if (record(value) && typeof value.jobId === "string")
+									owners.set(value.jobId, tools);
+								return result;
+							},
+						} satisfies NativeTool),
+			);
 		},
 		async close() {
 			await Promise.all([...sessions.values()].map((s) => s.close()));
 			sessions.clear();
+			jobs.clear();
 		},
 	};
 }

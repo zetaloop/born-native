@@ -141,6 +141,10 @@ export interface Program {
 	call(name: string, args: unknown, signal: AbortSignal): Promise<Result>;
 }
 export interface Source {
+	channel?(category: Category): string;
+	shells?(
+		choices: readonly Choice[],
+	): ReturnType<typeof import("./settings.ts").shellSelection>;
 	tools(
 		cwd: string,
 		choices: readonly Choice[],
