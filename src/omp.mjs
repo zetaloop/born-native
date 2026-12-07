@@ -17,8 +17,8 @@ import { readSettings } from "./settings.ts";
 import { inlineResult } from "./source.ts";
 
 const builtins = {
-	edit: ["read", "write", "edit", "ast_edit"],
-	shell: ["bash"],
+	edit: ["read", "write", "edit", "ast_edit", "lsp"],
+	shell: ["bash", "wait"],
 	grep: ["grep", "glob", "find", "ast_grep"],
 	search: ["web_search"],
 	codemode: ["eval"],

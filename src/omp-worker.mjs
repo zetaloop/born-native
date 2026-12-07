@@ -12,12 +12,14 @@ const categories = new Map(
 		write: "edit",
 		edit: "edit",
 		ast_edit: "edit",
+		lsp: "edit",
 		glob: "grep",
 		grep: "grep",
 		ast_grep: "grep",
 		find: "grep",
 		web_search: "search",
 		bash: "shell",
+		wait: "shell",
 	}),
 );
 const form = (t) => ({
@@ -44,9 +46,12 @@ async function open(sdk, send) {
 		if (
 			event.type === "message_end" &&
 			m?.role === "custom" &&
-			["async-result", "async-notify", "launch-completion"].includes(
-				m.customType,
-			)
+			[
+				"async-result",
+				"async-notify",
+				"launch-completion",
+				"lsp-late-diagnostic",
+			].includes(m.customType)
 		)
 			send({
 				method: "notice",
