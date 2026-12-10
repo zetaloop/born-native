@@ -38,6 +38,7 @@ function selectTools(
   available: NativeTool[],
   choices: Choice[],
   normalize = (name: string) => name,
+  model?: ModelLookup,
 ) {
   const selected = new Set<NativeTool>();
   const aliases = new Map<string, string>();
@@ -65,6 +66,7 @@ function selectTools(
       nativeName,
       async call(args, signal, context) {
         const scope = programValue.getStore();
+        if (model) context = { ...context, model };
         if (scope?.source !== source || scope.name !== name || tool.category === "codemode")
           return tool.call(args, signal, context);
         const result = await tool.call(args, signal, {
@@ -166,7 +168,13 @@ export async function catalogs(
             try {
               const tools = await available(source, category);
               const shells = category === "shell" && sources[source]?.shells?.(group);
-              return selectTools(source, shells ? shells.select(tools) : tools, group, normalize);
+              return selectTools(
+                source,
+                shells ? shells.select(tools) : tools,
+                group,
+                normalize,
+                lookup,
+              );
             } finally {
               pending?.delete(label);
             }

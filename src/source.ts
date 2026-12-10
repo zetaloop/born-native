@@ -117,6 +117,7 @@ export interface NativeTool extends ToolSpec {
     args: Record<string, unknown>,
     signal?: AbortSignal,
     context?: {
+      model?: ModelLookup;
       display?: "summary" | "rows";
       structured?: boolean;
       programValue?: boolean;

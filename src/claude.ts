@@ -1,19 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import {
   McpClient,
+  type McpModelContentOptions,
   normalizeMcpInputSchema,
   StdioTransport,
   toMcpModelContent,
 } from "@earendil-works/pi-mcp";
 import { spawnSync } from "cross-spawn";
 
+import { pdfPages } from "./pdf.ts";
 import { type Category, record, type Settings, type Shell, shellSelection } from "./settings.ts";
-import type { Deliver, Json, NativeTool, Source } from "./source.ts";
+import type { Content, Deliver, Json, NativeTool, Source } from "./source.ts";
 
 export const categories = new Map<string, Category>([
   ["Read", "edit"],
@@ -128,14 +130,34 @@ async function connect(
                 },
               }),
             });
-            const content = await toMcpModelContent("claude", result, {
+            const { content: raw, structuredContent, ...metadata } = result;
+            const options: McpModelContentOptions = {
               async saveOutput(data, extension) {
                 const path = join(tmpdir(), `claude-${randomUUID()}${extension}`);
                 await writeFile(path, data, { flag: "wx", mode: 0o600 });
                 return path;
               },
-            });
-            const { content: raw, structuredContent, ...metadata } = result;
+            };
+            const content: Content[] = [];
+            let hasDocument = false;
+            for (const block of raw) {
+              const doc = block.type === "resource" ? block.resource : undefined;
+              if (!result.isError && doc?.mimeType === "application/pdf" && "blob" in doc) {
+                hasDocument = true;
+                const input = (await context?.model?.())?.input;
+                if (!input || input.includes("pdf"))
+                  content.push({
+                    type: "file",
+                    uri: `data:application/pdf;base64,${doc.blob}`,
+                    mimeType: doc.mimeType,
+                    ...(typeof args.file_path === "string" && { name: basename(args.file_path) }),
+                  });
+                else
+                  content.push(...(await pdfPages(doc.blob, input.includes("image"), env, signal)));
+              } else
+                content.push(...(await toMcpModelContent("claude", { content: [block] }, options)));
+            }
+            if (!raw.length) content.push(...(await toMcpModelContent("claude", result, options)));
             const fields = result._meta?.["born-native/display"];
             if (stop && record(fields) && typeof fields.backgroundTaskId === "string")
               owners.set(fields.backgroundTaskId, stop);
@@ -143,7 +165,10 @@ async function connect(
               owners.delete(id);
             return {
               content,
-              details: isDeepStrictEqual(raw, content) ? metadata : { ...metadata, content: raw },
+              details:
+                hasDocument || isDeepStrictEqual(raw, content)
+                  ? metadata
+                  : { ...metadata, content: raw },
               ...(result.isError && { isError: true }),
               ...(structuredContent !== undefined && {
                 structuredContent: structuredContent as Json,
