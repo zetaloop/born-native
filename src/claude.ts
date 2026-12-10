@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,7 +16,7 @@ import { spawnSync } from "cross-spawn";
 
 import { pdfPages } from "./pdf.ts";
 import { type Category, record, type Settings, type Shell, shellSelection } from "./settings.ts";
-import type { Content, Deliver, Json, NativeTool, Source } from "./source.ts";
+import type { Content, Deliver, Json, NativeTool, ShellEnv, Source } from "./source.ts";
 
 export const categories = new Map<string, Category>([
   ["Read", "edit"],
@@ -78,6 +79,23 @@ async function connect(
       BUN_OPTIONS: [env.BUN_OPTIONS, option].filter(Boolean).join(" "),
     },
   });
+  const shellEnv = new AsyncLocalStorage<ShellEnv | undefined>();
+  const send = transport.send.bind(transport);
+  transport.send = (message, ...rest) => {
+    const env = shellEnv.getStore();
+    if (env && "method" in message && message.method === "tools/call" && record(message.params))
+      message = {
+        ...message,
+        params: {
+          ...message.params,
+          _meta: {
+            ...(record(message.params._meta) && message.params._meta),
+            "born-native/shellEnv": env,
+          },
+        },
+      };
+    return send(message, ...rest);
+  };
   const client = new McpClient({
     name: "born-native",
     version: "0.1.1",
@@ -119,17 +137,19 @@ async function connect(
             const owner =
               tool.name === "TaskStop" && typeof id === "string" ? owners.get(id) : undefined;
             if (owner && owner !== stop) return owner.call(args, signal, context);
-            const result = await client.callTool(tool.name, args, {
-              ...(signal && { signal }),
-              ...(context?.update && {
-                onProgress: ({ message }) => {
-                  if (message)
-                    context.update?.({
-                      content: [{ type: "text", text: message }],
-                    });
-                },
+            const result = await shellEnv.run(context?.shellEnv, () =>
+              client.callTool(tool.name, args, {
+                ...(signal && { signal }),
+                ...(context?.update && {
+                  onProgress: ({ message }) => {
+                    if (message)
+                      context.update?.({
+                        content: [{ type: "text", text: message }],
+                      });
+                  },
+                }),
               }),
-            });
+            );
             const { content: raw, structuredContent, ...metadata } = result;
             const options: McpModelContentOptions = {
               async saveOutput(data, extension) {

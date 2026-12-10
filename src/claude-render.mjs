@@ -9,7 +9,7 @@ if (inherited) process.env.BUN_OPTIONS = inherited;
 else delete process.env.BUN_OPTIONS;
 
 const root = posix.dirname(Bun.main.replaceAll("\\", "/"));
-let entry, renderer, capabilities, registry, calls, Server;
+let entry, renderer, capabilities, registry, calls, childEnv, Server;
 for (const name of readdirSync(root)) {
   if (!name.endsWith(".js")) continue;
   const path = posix.join(root, name);
@@ -18,6 +18,7 @@ for (const name of readdirSync(root)) {
   if (/export\s*\{[^}]*\brenderToolResultForMCP\b/.test(source)) renderer = path;
   if (source.includes("disableBackgroundCompletionNotice(){")) capabilities = path;
   if (/export\s*\{[^}]*\bcheckPlainCall\b/.test(source)) calls = path;
+  if (/export\s*\{[^}]*\bclaudeSubprocessEnv\b/.test(source)) childEnv = path;
   if (!Server && /export\s*\{[^}]*\bServer\b/.test(source)) {
     const candidate = (await import(path)).Server;
     if (candidate?.prototype?.sendToolListChanged) Server = candidate;
@@ -35,33 +36,46 @@ for (const name of readdirSync(root)) {
         ),
     );
   }
-  if (entry && renderer && capabilities && registry && calls && Server) break;
+  if (entry && renderer && capabilities && registry && calls && childEnv && Server) break;
 }
 if (!entry || !renderer) throw new Error("Claude Code's native MCP renderer is unavailable");
 if (!capabilities || !registry || !calls)
   throw new Error("Claude Code's native background tasks are unavailable");
 if (!Server) throw new Error("Claude Code's MCP progress channel is unavailable");
-const progress = new AsyncLocalStorage();
+if (!childEnv) throw new Error("Claude Code's shell environment is unavailable");
+const invocation = new AsyncLocalStorage();
+const child = { ...(await import(childEnv)) };
+mock.module(childEnv, () => ({
+  ...child,
+  claudeSubprocessEnv(context) {
+    const env = child.claudeSubprocessEnv(context);
+    return context.source === "agent" ? { ...env, ...invocation.getStore()?.env } : env;
+  },
+}));
 const register = Server.prototype.setRequestHandler;
 Server.prototype.setRequestHandler = function (schema, handler) {
   return register.call(this, schema, (request, extra) => {
-    const token = request.params?._meta?.progressToken;
-    if (
-      request.method !== "tools/call" ||
-      token === undefined ||
-      !["Bash", "PowerShell"].includes(request.params.name)
-    )
-      return handler(request, extra);
+    if (request.method !== "tools/call") return handler(request, extra);
+    const meta = request.params._meta;
+    const token = meta?.progressToken;
+    const env = meta?.["born-native/shellEnv"];
+    const observe = token !== undefined && ["Bash", "PowerShell"].includes(request.params.name);
+    if (!env && !observe) return handler(request, extra);
     let count = 0;
-    return progress.run(
-      ({ data }) => {
-        if (data?.fullOutput)
-          return extra
-            .sendNotification({
-              method: "notifications/progress",
-              params: { progressToken: token, progress: ++count, message: data.fullOutput },
-            })
-            .catch((error) => console.error("Claude progress:", error));
+    return invocation.run(
+      {
+        env,
+        progress:
+          observe &&
+          (({ data }) => {
+            if (data?.fullOutput)
+              return extra
+                .sendNotification({
+                  method: "notifications/progress",
+                  params: { progressToken: token, progress: ++count, message: data.fullOutput },
+                })
+                .catch((error) => console.error("Claude progress:", error));
+          }),
       },
       () => handler(request, extra),
     );
@@ -77,12 +91,12 @@ const observed = new WeakSet();
 mock.module(calls, () => ({
   ...plain,
   checkPlainCall(tool, args, ctx, ...rest) {
-    if (progress.getStore() && !observed.has(tool)) {
+    if (invocation.getStore()?.progress && !observed.has(tool)) {
       observed.add(tool);
       const call = tool.call;
       // The stdio dispatcher omits the progress callback supplied by the native CLI.
       tool.call = function (...args) {
-        args[4] ??= progress.getStore();
+        args[4] ??= invocation.getStore()?.progress || undefined;
         return call.apply(this, args);
       };
     }
