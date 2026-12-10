@@ -61,7 +61,7 @@ async function start(cwd: string, env: NodeJS.ProcessEnv, deliver: Deliver | und
       }
       const available = await catalog;
       if (!Array.isArray(available)) throw new Error("Invalid OMP tool catalog");
-      return available.map((t): NativeTool => ({
+      return available.map((t): NativeTool & { shellCommand?: boolean } => ({
         ...t,
         disconnected: () => rpc.disconnected,
         ...(t.category === "codemode" && {
@@ -107,6 +107,7 @@ async function start(cwd: string, env: NodeJS.ProcessEnv, deliver: Deliver | und
                 ...(program && { tools: programTools(program.tools) }),
                 model,
                 observe: !!context?.update,
+                ...(context?.stage && { stage: true }),
 
                 structured: context?.programValue || context?.display === "rows",
               },
@@ -114,7 +115,12 @@ async function start(cwd: string, env: NodeJS.ProcessEnv, deliver: Deliver | und
             );
             if (!record(r) || !Array.isArray(r.content))
               throw new Error(`OMP returned no result for ${t.name}`);
-            const { sharedDisplayText, ...value } = r;
+            const { sharedDisplayText, proposal, ...value } = r;
+            if (proposal)
+              context?.stage?.(
+                async (decision) =>
+                  (await rpc.request("proposal/finish", { id: proposal, decision })) as Result,
+              );
             background = !!(
               program &&
               record(value.details) &&
@@ -159,7 +165,7 @@ export function omp(
   const sessions = new Map<string, ReturnType<typeof start>>();
   return {
     shells: (choices) => shellSelection(choices, settings.shell),
-    async tools(cwd, _choices, lookup) {
+    async tools(cwd, choices, lookup) {
       let worker = sessions.get(cwd);
       if (worker && (await worker).rpc.disconnected && sessions.get(cwd) === worker) {
         sessions.delete(cwd);
@@ -170,7 +176,7 @@ export function omp(
         worker = start(cwd, environment(), deliver);
         sessions.set(cwd, worker);
       }
-      let tools: NativeTool[];
+      let tools: (NativeTool & { shellCommand?: boolean })[];
       try {
         const model = await lookup?.();
         tools = await (
@@ -192,7 +198,14 @@ export function omp(
         }
         throw e;
       }
-      return tools;
+      const { requested } = shellSelection(choices, settings.shell);
+      const bash =
+        tools.some((t) => t.name === "bash") &&
+        choices.some((c) => c.category === "shell" && (!c.name || c.name === "bash")) &&
+        (requested.has("bash") || ![...requested.values()].some(Boolean));
+      return tools.filter(
+        (t) => !t.shellCommand || !bash || choices.some((c) => c.name === t.name),
+      );
     },
     async close() {
       await Promise.all([...sessions.values()].map(async (w) => (await w).rpc.close()));

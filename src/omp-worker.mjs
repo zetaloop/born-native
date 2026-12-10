@@ -11,6 +11,8 @@ import { programClient } from "./program-worker.mjs";
 import { ompResult } from "./source.ts";
 import { serve } from "./worker.mjs";
 
+const proposalActions = ["resolve", "reject"];
+
 const categories = new Map(
   Object.entries({
     read: "edit",
@@ -130,9 +132,9 @@ async function open(sdk, send) {
     reportRuntimeError: (e) => console.error(e),
   });
   function native(name) {
-    return categories.has(name) && session.hasBuiltInTool(name)
-      ? session.getToolForEvalBridge(name)
-      : undefined;
+    if (!session.hasBuiltInTool(name)) return;
+    if (proposalActions.includes(name)) return session.getToolByName(name);
+    if (categories.has(name)) return session.getToolForEvalBridge(name);
   }
   return {
     receive(m) {
@@ -151,14 +153,28 @@ async function open(sdk, send) {
         identity: known?.identity ?? classifyModel(m.provider ?? "", m.id, { lenient: true }),
       };
       return scope.run({ ...p, model, signal, list: method === "tools/list" }, async () => {
-        if (method === "tools/list")
-          return session.getEnabledToolNames().flatMap((name) => {
+        const queue = base.getToolChoiceQueue();
+        if (method === "proposal/finish") {
+          if (queue.peekPendingHead()?.id !== p.id)
+            throw new Error("OMP proposal is no longer pending");
+          return queue.peekPendingInvoker()(p.decision);
+        }
+        if (method === "tools/list") {
+          const names = new Set(session.getEnabledToolNames());
+          const commands =
+            base.toolCommands &&
+            base.isToolActive("bash") &&
+            [...names].some((n) => native(n)?.deferrable);
+          if (commands) for (const n of proposalActions) names.add(n);
+          return [...names].flatMap((name) => {
             const t = native(name);
             if (!t || (name === "eval" && !bridge)) return [];
             return [
               {
                 name,
-                category: categories.get(name),
+                category: categories.get(name) ?? "edit",
+                ...(commands && proposalActions.includes(name) && { shellCommand: true }),
+                ...(t.deferrable && { deferrable: true }),
                 description: t.description,
                 ...form(t),
                 ...(t.promptGuidelines && {
@@ -167,6 +183,7 @@ async function open(sdk, send) {
               },
             ];
           });
+        }
         const t = native(p.name);
         if (method === "tools/describe" && t?.name === "eval")
           return {
@@ -178,7 +195,8 @@ async function open(sdk, send) {
           { type: "toolCall", id: p.token, name: p.name, arguments: p.args },
           "payload",
         );
-        const result = await t.execute(
+        const previous = p.stage && queue.peekPendingHead()?.id;
+        let result = await t.execute(
           p.token,
           args,
           signal,
@@ -191,6 +209,11 @@ async function open(sdk, send) {
             : undefined,
           base.getToolContext?.(),
         );
+        if (p.stage) {
+          const head = queue.peekPendingHead();
+          if (head?.sourceToolName === t.name && head.id !== previous)
+            result = { ...result, proposal: head.id };
+        }
         const job = t.name === "eval" && result.details?.async?.jobId;
         if (job) {
           const manager = base.asyncJobManager;

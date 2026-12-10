@@ -24,7 +24,7 @@ import { inlineResult, ompResult } from "./source.ts";
 const programmatic = new AsyncLocalStorage();
 
 const builtins = {
-  edit: ["read", "write", "edit", "ast_edit", "lsp"],
+  edit: ["read", "write", "edit", "ast_edit", "lsp", "resolve", "reject"],
   shell: ["bash", "wait"],
   grep: ["grep", "glob", "find", "ast_grep"],
   search: ["web_search"],
@@ -52,7 +52,7 @@ function hostSession(omp) {
   return session;
 }
 
-function definition(name, tool, cwd, bindings) {
+function definition(name, tool, cwd, bindings, stage) {
   return {
     name,
     label: tool.name,
@@ -77,6 +77,7 @@ function definition(name, tool, cwd, bindings) {
       const result = await tool.call(args, signal, {
         display: "rows",
         structured: programmatic.getStore() === true,
+        ...(stage && { stage: (finish) => stage(id, tool, finish) }),
         ...(tool.category === "codemode" && {
           program: bindings(id, ctx, tool.bindings, tool.source),
         }),
@@ -94,7 +95,19 @@ export default async function bornNative(omp) {
   let session, registry, toolSession, sources, requested;
   let catalog = [];
   const changed = new Map(),
-    owned = new Map();
+    owned = new Map(),
+    proposals = new Map();
+  // OMP runs session commands in its native shell even behind an imported bash.
+  function stage(id, tool, finish) {
+    const key = `born-native:${id}`;
+    proposals.set(key, tool);
+    session.toolChoiceQueue.registerPendingInvoker(key, tool.name, async (decision) => {
+      const result = await finish(decision);
+      session.toolChoiceQueue.removePendingInvoker(key);
+      proposals.delete(key);
+      return result;
+    });
+  }
   const restoreDocs = [];
   let releaseEval, releaseHistory;
   const turns = new ProgramTurns();
@@ -223,9 +236,23 @@ export default async function bornNative(omp) {
       clear();
     }
     if (next !== session.model) return;
+    return install(groups, cwd, enabled, mounted, registered);
+  }
+  async function install(groups, cwd, enabled, mounted, registered) {
     const plan = loadout(groups, registered, enabled);
     catalog = groups;
     const selected = linkedTools(plan.tools);
+    const paired =
+      selected.get("resolve")?.source === "omp" && selected.get("reject")?.source === "omp";
+    const commands =
+      plan.active.has("bash") &&
+      toolSession.toolCommands &&
+      (selected.get("bash")?.source === "omp" || paired);
+    for (const [key, t] of proposals)
+      if (!commands || t.disconnected?.() || selected.get(t.name)?.source !== t.source) {
+        session.toolChoiceQueue.removePendingInvoker(key);
+        proposals.delete(key);
+      }
     if (
       !owned.size &&
       !changed.size &&
@@ -248,7 +275,8 @@ export default async function bornNative(omp) {
       for (const [name, tool] of selected) {
         remember(name);
         const original = registry.get(name);
-        const def = definition(name, tool, cwd, bindings);
+        const def = definition(name, tool, cwd, bindings, tool.deferrable && commands && stage);
+        if (tool.deferrable && paired) def.deferrable = true;
         omp.registerTool(def);
         const registration = omp.extension.tools.get(name);
         const installed = registry.get(name);
@@ -309,6 +337,28 @@ export default async function bornNative(omp) {
         [...mounted].filter((n) => plan.active.has(n) && !owned.has(n)),
         true,
       );
+      const admitted = new Set(session.getEnabledToolNames());
+      if (commands && paired) {
+        admitted.add("resolve");
+        admitted.add("reject");
+      }
+      const missing = [...selected.values()].filter((t) => !admitted.has(t.name));
+      if (missing.length)
+        return install(
+          groups.map((g) => {
+            const t = missing.find((t) => t.category === g.category);
+            return t
+              ? {
+                  ...g,
+                  error: `OMP did not expose ${t.name}; use an alias for ${t.source}/${t.nativeName}`,
+                }
+              : g;
+          }),
+          cwd,
+          enabled,
+          mounted,
+          registered,
+        );
       for (const t of selected.values()) {
         if (!t.describe) continue;
         const tools = programTools();
@@ -345,6 +395,8 @@ export default async function bornNative(omp) {
     turns.set(false);
 
     await queue.catch(() => {});
+    for (const key of proposals.keys()) session.toolChoiceQueue.removePendingInvoker(key);
+    proposals.clear();
     releaseHistory?.();
     releaseHistory = undefined;
     releaseEval?.close();

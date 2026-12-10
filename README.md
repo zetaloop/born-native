@@ -42,13 +42,13 @@ Use `source/tool:alias` to rename an imported tool, either standalone or alongsi
 
 ## Sources
 
-| Source   | `edit`                                     | `shell`                                              | `grep`                             | `search`                  | `codemode`     |
-| -------- | ------------------------------------------ | ---------------------------------------------------- | ---------------------------------- | ------------------------- | -------------- |
-| `codex`  | `apply_patch`, `view_image`                | `exec_command`, `write_stdin`                        |                                    | `web.run`                 | `exec`, `wait` |
-| `claude` | `Read`, `Write`, `Edit`, `NotebookEdit`    | `Bash`, `PowerShell`, `TaskStop`, `Monitor`          | `Glob`, `Grep`                     | `WebSearch`, `WebFetch`   |                |
-| `dsh`    | `read`, `read_image`, `write`, `edit`      | `bash`, `pwsh`, `job_list`, `job_output`, `job_kill` | `glob`, `grep`                     | `web_search`, `web_fetch` | `run_code`     |
-| `pi`     | `read`, `write`, `edit`                    | `bash`, `powershell`                                 | `grep`, `find`, `ls`               |                           | `codemode`     |
-| `omp`    | `read`, `write`, `edit`, `ast_edit`, `lsp` | `bash`, `wait`                                       | `glob`, `grep`, `ast_grep`, `find` | `web_search`              | `eval`         |
+| Source   | `edit`                                                          | `shell`                                              | `grep`                             | `search`                  | `codemode`     |
+| -------- | --------------------------------------------------------------- | ---------------------------------------------------- | ---------------------------------- | ------------------------- | -------------- |
+| `codex`  | `apply_patch`, `view_image`                                     | `exec_command`, `write_stdin`                        |                                    | `web.run`                 | `exec`, `wait` |
+| `claude` | `Read`, `Write`, `Edit`, `NotebookEdit`                         | `Bash`, `PowerShell`, `TaskStop`, `Monitor`          | `Glob`, `Grep`                     | `WebSearch`, `WebFetch`   |                |
+| `dsh`    | `read`, `read_image`, `write`, `edit`                           | `bash`, `pwsh`, `job_list`, `job_output`, `job_kill` | `glob`, `grep`                     | `web_search`, `web_fetch` | `run_code`     |
+| `pi`     | `read`, `write`, `edit`                                         | `bash`, `powershell`                                 | `grep`, `find`, `ls`               |                           | `codemode`     |
+| `omp`    | `read`, `write`, `edit`, `ast_edit`, `lsp`, `resolve`, `reject` | `bash`, `wait`                                       | `glob`, `grep`, `ast_grep`, `find` | `web_search`              | `eval`         |
 
 The top-level `shell` setting requests `bash`, `pwsh`, or `zsh` when selecting a whole `shell` source. Omitting `shell` uses the source's default, and an explicit shell tool or Codex `shell` argument takes precedence. DeepSeek Harness offers the shells registered by its profile, and Claude Code's `Bash` tool on Windows requires Git Bash.
 
@@ -57,6 +57,8 @@ For `claude/Read`, models that accept PDF attachments receive the original docum
 Dots in tool names become underscores when registered, so `codex/web.run` is exposed as `web_run`.
 
 In Oh My Pi, built-in `shell` already defines `wait`; use `"codemode": ["codex", "codex/wait:wait_cell"]` when pairing Codex Code Mode with OMP's own `shell` tools.
+
+`omp/ast_edit` previews a change. With `edit: "omp"`, `resolve` applies the proposal and `reject` discards it, through OMP's Bash commands or as separate tools with another shell.
 
 In DeepSeek Harness PTC presets, ordinary tool selections apply to the program's tool bindings, and selecting `codemode` replaces `run_code`.
 

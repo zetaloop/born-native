@@ -121,6 +121,9 @@ export interface NativeTool extends ToolSpec {
       display?: "summary" | "rows";
       structured?: boolean;
       programValue?: boolean;
+      stage?(
+        finish: (decision: { action: "apply" | "discard"; reason: string }) => Promise<Result>,
+      ): void;
       confirm?: Confirm;
       userText?: () => string | undefined;
       searchHistory?: () => ConversationText[];
