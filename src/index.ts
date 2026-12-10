@@ -4,9 +4,10 @@ import { createSources } from "./catalog.ts";
 import { registerSources } from "./pi.ts";
 
 const bornNative: ExtensionFactory = (pi) =>
-  registerSources(pi, (settings, deliver) =>
+  registerSources(pi, (settings, deliver, shellEnv) =>
     createSources(settings, {
       deliver,
+      shellEnv,
     }),
   );
 

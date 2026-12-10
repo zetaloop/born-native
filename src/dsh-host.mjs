@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
+import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import {
@@ -268,6 +269,9 @@ function attach(ctx, service, config) {
         const result = replacements.has(exec)
           ? await tool.project(args, replacements.get(exec), exec.signal)
           : await tool.call(args, exec.signal, {
+              ...((category === "shell" || category === "codemode") && {
+                shellEnv: ctx.get("shellEnv")?.collect(exec),
+              }),
               ...(category === "codemode" && {
                 program: bindings(exec, tool.bindings),
               }),
@@ -458,6 +462,23 @@ function attach(ctx, service, config) {
           permissionMode: mode,
           writableRoots,
           environment: scrubbedParentEnv,
+          shellEnv() {
+            const registry = ctx.get("shellEnv"),
+              profile = ctx.get("profileContext");
+            return {
+              DSH_SHELL: "1",
+              DSH_SESSION_ID: agent.session.header.id,
+              ...(registry && { DSH_HOME: registry.dshHome }),
+              ...(profile && {
+                DSH_PROFILE: profile.name,
+                DSH_PROFILE_DIR: profile.dir,
+                DSH_INSTALL_DIR: dirname(profile.installAnchor),
+              }),
+              ...(!process.getBuiltinModule("node:sea")?.isSea() && {
+                DSH_NODE_EXECUTABLE: process.execPath,
+              }),
+            };
+          },
           deliver: (notice) => deliver(agent, notice),
         }),
       });

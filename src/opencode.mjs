@@ -157,6 +157,12 @@ export default {
         if (!state) {
           state = {
             sources: createSources(settings, {
+              shellEnv: () => ({
+                AGENT: "1",
+                OPENCODE: "1",
+                AI_AGENT: process.env.AI_AGENT || "opencode",
+                OPENCODE_SESSION_ID: sid,
+              }),
               deliver: ({ kind, content }) => run(deliver(sid, state, kind, content)),
             }),
             tools: new Map(),

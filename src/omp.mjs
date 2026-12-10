@@ -75,6 +75,7 @@ function definition(name, tool, cwd, bindings, stage) {
             .map((e) => e.message),
         );
       const result = await tool.call(args, signal, {
+        shellEnv: { PI_TOOL_CALL_ID: id },
         display: "rows",
         structured: programmatic.getStore() === true,
         ...(stage && { stage: (finish) => stage(id, tool, finish) }),
@@ -427,6 +428,11 @@ export default async function bornNative(omp) {
     if (!registry) throw new Error("OMP did not expose this session's tool registry");
     releaseEval = evalBindings(session, toolSession);
     const owner = createSources(settings, {
+      shellEnv: () => ({
+        AGENT: "1",
+        PI_SESSION_ID: session.sessionManager.getSessionId(),
+        PI_SESSION_FILE: session.sessionManager.getSessionFile() ?? "",
+      }),
       deliver({ kind, content, details }) {
         if (sources !== owner) return false;
         omp.sendMessage(

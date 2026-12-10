@@ -75,6 +75,7 @@ export function inlineResult(result: Result) {
   };
 }
 export type Update = (result: { content: Content[]; details?: unknown }) => void;
+export type ShellEnv = Record<string, string>;
 export type Confirm = (title: string, message: string) => Promise<boolean>;
 export interface Notice {
   kind: string;
@@ -118,6 +119,7 @@ export interface NativeTool extends ToolSpec {
     signal?: AbortSignal,
     context?: {
       model?: ModelLookup;
+      shellEnv?: ShellEnv;
       display?: "summary" | "rows";
       structured?: boolean;
       programValue?: boolean;
@@ -148,7 +150,12 @@ export interface Program {
 export interface Source {
   channel?(category: Category): string;
   shells?(choices: readonly Choice[]): ReturnType<typeof import("./settings.ts").shellSelection>;
-  tools(cwd: string, choices: readonly Choice[], model?: ModelLookup): Promise<NativeTool[]>;
+  tools(
+    cwd: string,
+    choices: readonly Choice[],
+    model?: ModelLookup,
+    shellEnv?: ShellEnv,
+  ): Promise<NativeTool[]>;
   close?(): Promise<void>;
 }
 

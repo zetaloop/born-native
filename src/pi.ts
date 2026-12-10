@@ -26,6 +26,7 @@ import {
   inlineResult,
   type NativeTool,
   type ProgramTool,
+  type ShellEnv,
   type Source,
 } from "./source.ts";
 
@@ -295,7 +296,11 @@ function builtinSelection(session: AgentSession, cwd: string, reload: boolean) {
 
 export function registerSources(
   pi: ExtensionAPI,
-  createSources: (settings: Settings, deliver: Deliver) => Readonly<Record<string, Source>>,
+  createSources: (
+    settings: Settings,
+    deliver: Deliver,
+    shellEnv: () => ShellEnv,
+  ) => Readonly<Record<string, Source>>,
   load: (host: string) => Promise<Settings> = readSettings,
 ) {
   let settings: Settings = {};
@@ -441,14 +446,27 @@ export function registerSources(
       configured: builtinSelection(session, ctx.cwd, event.reason === "reload"),
     };
     const owner = host;
-    sources = createSources(settings, ({ kind, content, details }) => {
-      if (host !== owner) return false;
-      pi.sendMessage(
-        { customType: kind, content, details, display: true },
-        { triggerTurn: !owner.interrupted, deliverAs: "followUp" },
-      );
-      return true;
-    });
+    sources = createSources(
+      settings,
+      ({ kind, content, details }) => {
+        if (host !== owner) return false;
+        pi.sendMessage(
+          { customType: kind, content, details, display: true },
+          { triggerTurn: !owner.interrupted, deliverAs: "followUp" },
+        );
+        return true;
+      },
+      () => {
+        const file = session.sessionManager.getSessionFile();
+        return {
+          AI_AGENT: process.env.AI_AGENT || "pi",
+          PI_SESSION_ID: session.sessionManager.getSessionId(),
+          ...(file && { PI_SESSION_FILE: file }),
+          ...(session.model && { PI_PROVIDER: session.model.provider, PI_MODEL: session.model.id }),
+          PI_REASONING_LEVEL: session.thinkingLevel,
+        };
+      },
+    );
     dirty = true;
   });
   const invalidate = () => {

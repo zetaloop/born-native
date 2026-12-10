@@ -6,7 +6,14 @@ import { pi } from "./pi-source.ts";
 import { programValue } from "./program.ts";
 import { reconnect } from "./reconnect.ts";
 import { type Category, type Choice, record, type Settings, selections } from "./settings.ts";
-import type { ConversationText, Deliver, ModelLookup, NativeTool, Source } from "./source.ts";
+import type {
+  ConversationText,
+  Deliver,
+  ModelLookup,
+  NativeTool,
+  ShellEnv,
+  Source,
+} from "./source.ts";
 
 export type SelectedTool = NativeTool & { source: string; nativeName: string };
 
@@ -17,19 +24,21 @@ export function createSources(
     writableRoots = [],
     environment,
     deliver,
+    shellEnv,
   }: {
     permissionMode?: string;
     writableRoots?: string[];
     environment?: () => NodeJS.ProcessEnv;
+    shellEnv?: () => ShellEnv;
     deliver?: Deliver;
   } = {},
 ) {
   return {
-    codex: reconnect(codex(settings, environment, permissionMode, writableRoots)),
-    claude: reconnect(claude(settings, environment, deliver)),
-    dsh: reconnect(dsh(settings, permissionMode, environment, deliver, writableRoots)),
-    pi: reconnect(pi(settings, environment)),
-    omp: reconnect(omp(settings, environment, deliver)),
+    codex: reconnect(codex(settings, environment, permissionMode, writableRoots), shellEnv),
+    claude: reconnect(claude(settings, environment, deliver), shellEnv),
+    dsh: reconnect(dsh(settings, permissionMode, environment, deliver, writableRoots), shellEnv),
+    pi: reconnect(pi(settings, environment), shellEnv),
+    omp: reconnect(omp(settings, environment, deliver), shellEnv),
   };
 }
 

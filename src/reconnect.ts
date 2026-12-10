@@ -1,18 +1,18 @@
 import { isDeepStrictEqual } from "node:util";
 
-import type { NativeTool, Source } from "./source.ts";
+import type { NativeTool, ShellEnv, Source } from "./source.ts";
 
 /** A declaration can outlive its source process. Rebind before dispatch, never replay a dispatched call. */
-export function reconnect(source: Source): Source {
+export function reconnect(source: Source, shellEnv?: () => ShellEnv): Source {
   let closed = false;
   return {
     ...source,
     async tools(cwd, choices, model) {
       if (closed) throw new Error("Tool source is closed");
-      const load = () => source.tools(cwd, choices, model);
+      const load = (env = shellEnv?.()) => source.tools(cwd, choices, model, env);
       const current = new Map((await load()).map((t) => [t.name, t]));
       let refreshing: Promise<void> | undefined;
-      function resolve(declared: NativeTool): NativeTool | Promise<NativeTool> {
+      function resolve(declared: NativeTool, env?: ShellEnv): NativeTool | Promise<NativeTool> {
         if (closed) throw new Error("Tool source is closed");
         const tool = current.get(declared.name);
         if (!tool)
@@ -20,7 +20,7 @@ export function reconnect(source: Source): Source {
             `${declared.name} changed after the source restarted; reload the tool catalog`,
           );
         if (!tool.disconnected?.()) return tool;
-        refreshing ??= load()
+        refreshing ??= load(env)
           .then((next) => {
             for (const [name, old] of current) {
               const replacement = next.find((t) => t.name === name);
@@ -50,7 +50,9 @@ export function reconnect(source: Source): Source {
         disconnected: () => closed || !!t.disconnected?.(),
         async call(args, signal, context) {
           signal?.throwIfAborted();
-          const tool = await resolve(t);
+          if (shellEnv && (t.category === "shell" || t.category === "codemode"))
+            context = { ...context, shellEnv: { ...shellEnv(), ...context?.shellEnv } };
+          const tool = await resolve(t, context?.shellEnv);
           signal?.throwIfAborted();
           return tool.call(args, signal, context);
         },
