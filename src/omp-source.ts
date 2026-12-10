@@ -104,6 +104,7 @@ async function start(cwd: string, env: NodeJS.ProcessEnv, deliver: Deliver | und
                 token,
                 name: t.name,
                 args,
+                shellEnv: context?.shellEnv,
                 ...(program && { tools: programTools(program.tools) }),
                 model,
                 observe: !!context?.update,
@@ -165,7 +166,7 @@ export function omp(
   const sessions = new Map<string, ReturnType<typeof start>>();
   return {
     shells: (choices) => shellSelection(choices, settings.shell),
-    async tools(cwd, choices, lookup) {
+    async tools(cwd, choices, lookup, shellEnv) {
       let worker = sessions.get(cwd);
       if (worker && (await worker).rpc.disconnected && sessions.get(cwd) === worker) {
         sessions.delete(cwd);
@@ -173,7 +174,7 @@ export function omp(
       }
       worker = sessions.get(cwd);
       if (!worker) {
-        worker = start(cwd, environment(), deliver);
+        worker = start(cwd, { ...environment(), ...shellEnv }, deliver);
         sessions.set(cwd, worker);
       }
       let tools: (NativeTool & { shellCommand?: boolean })[];

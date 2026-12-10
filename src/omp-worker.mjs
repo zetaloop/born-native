@@ -5,6 +5,7 @@ import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema/wire";
 import { classifyModel } from "@oh-my-pi/pi-catalog/identity";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import { cfgToolsApproval } from "@oh-my-pi/pi-coding-agent/tools/settings";
+import { IpcConnection, PtySession, Shell } from "@oh-my-pi/pi-natives";
 
 import { evalBindings } from "./omp-eval.mjs";
 import { programClient } from "./program-worker.mjs";
@@ -62,6 +63,48 @@ async function open(sdk, send) {
     cacheWarming: "off",
   });
   const scope = new AsyncLocalStorage();
+  const restore = [];
+  for (const [proto, key] of [
+    [Shell.prototype, "run"],
+    [PtySession.prototype, "startArgv"],
+  ]) {
+    const run = proto[key];
+    proto[key] = function (options, ...rest) {
+      const env = scope.getStore()?.shellEnv;
+      return run.call(
+        this,
+        env ? { ...options, env: { ...options.env, ...env } } : options,
+        ...rest,
+      );
+    };
+    restore.push(() => {
+      proto[key] = run;
+    });
+  }
+  const sendIpc = IpcConnection.prototype.send;
+  IpcConnection.prototype.send = function (message, ...rest) {
+    // Named services start in OMP's daemon, not the in-process shell.
+    const call = scope.getStore();
+    if (
+      call?.shellEnv &&
+      call.name === "bash" &&
+      call.args.name &&
+      typeof message === "string" &&
+      message.startsWith("{")
+    ) {
+      const request = JSON.parse(message);
+      if (
+        request.op === "open" &&
+        request.kind === "proc" &&
+        request.key === call.args.name &&
+        request.proc
+      ) {
+        request.proc.env = { ...request.proc.env, ...call.shellEnv };
+        message = JSON.stringify(request);
+      }
+    }
+    return sendIpc.call(this, message, ...rest);
+  };
   session.setClientBridge({ capabilities: {}, deferAgentInitiatedTurns: true });
   const unsubscribe = session.subscribe((event) => {
     const m = event.message;
@@ -254,6 +297,8 @@ async function open(sdk, send) {
       });
     },
     async close() {
+      for (const undo of restore) undo();
+      IpcConnection.prototype.send = sendIpc;
       programs.close();
       bridge?.close();
       unsubscribe();
