@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
@@ -70,6 +71,8 @@ export function apply(ctx) {
     let queue = Promise.resolve();
     let current;
     const contexts = new Map();
+    const shellEnv = new AsyncLocalStorage();
+    let restoreSpawn;
     let previousQuestion;
     const observations = new Map();
     ctx.llm.registerAdapter([modelSelection.provider], {
@@ -246,18 +249,20 @@ export function apply(ctx) {
                 );
                 previousQuestion = params.question;
               }
-              const batch = await ctx.agents.withInitiator(agent, () =>
-                ctx.tools.execute({
-                  agent,
-                  toolSet,
-                  signal,
-                  calls: entries.map((p) => ({
-                    type: "tool-call",
-                    id: p.token,
-                    name: p.name,
-                    arguments: JSON.stringify(p.arguments),
-                  })),
-                }),
+              const batch = await shellEnv.run(params.shellEnv, () =>
+                ctx.agents.withInitiator(agent, () =>
+                  ctx.tools.execute({
+                    agent,
+                    toolSet,
+                    signal,
+                    calls: entries.map((p) => ({
+                      type: "tool-call",
+                      id: p.token,
+                      name: p.name,
+                      arguments: JSON.stringify(p.arguments),
+                    })),
+                  }),
+                ),
               );
               const replies = await Promise.all(
                 batch.results.map(async ({ result }, index) => {
@@ -358,6 +363,17 @@ export function apply(ctx) {
       void (async () => {
         if (ctx.get("sessionPersistence"))
           throw new Error("The DSH tool session requires in-memory storage");
+        const subprocess = ctx.get("subprocess");
+        if (subprocess) {
+          const spawn = subprocess.spawn;
+          subprocess.spawn = function (spec) {
+            const env = spec.env?.DSH_SHELL === "1" && shellEnv.getStore();
+            return spawn.call(this, env ? { ...spec, env: { ...spec.env, ...env } } : spec);
+          };
+          restoreSpawn = () => {
+            subprocess.spawn = spawn;
+          };
+        }
         handle = await ctx.agents.create({
           sessionId: `born-native-${randomUUID()}`,
           agentOptions: modelSelection,
@@ -402,6 +418,7 @@ export function apply(ctx) {
       lifetime.abort();
       input?.close();
       await handle?.dispose();
+      restoreSpawn?.();
     };
   }, "born-native tools");
 }

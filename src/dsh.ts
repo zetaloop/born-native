@@ -138,6 +138,7 @@ function start(
               name: tool.name,
               arguments: args,
               token,
+              shellEnv: context?.shellEnv,
               program,
               ...(context?.program && {
                 tools: programTools(context.program.tools),
