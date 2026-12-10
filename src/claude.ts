@@ -1,22 +1,11 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
+import { basename } from "node:path";
 
-import {
-  McpClient,
-  type McpModelContentOptions,
-  normalizeMcpInputSchema,
-  StdioTransport,
-  toMcpModelContent,
-} from "@earendil-works/pi-mcp";
 import { spawnSync } from "cross-spawn";
 
+import { discover, execution, type ClaudeReply } from "./claude-session.ts";
 import { pdfPages } from "./pdf.ts";
 import { type Category, record, type Settings, type Shell, shellSelection } from "./settings.ts";
-import type { Content, Deliver, Json, NativeTool, ShellEnv, Source } from "./source.ts";
+import type { Content, Deliver, ModelLookup, NativeTool, Source } from "./source.ts";
 
 export const categories = new Map<string, Category>([
   ["Read", "edit"],
@@ -59,157 +48,167 @@ function shellEnvironment(
   }
   return env;
 }
+function displayFields(name: string, data: unknown) {
+  if (!record(data)) return;
+  switch (name) {
+    case "Read":
+      if (data.type === "text" && record(data.file)) {
+        const { startLine, numLines, totalLines } = data.file;
+        return { startLine, numLines, totalLines };
+      }
+      break;
+    case "Edit":
+      return { structuredPatch: data.structuredPatch };
+    case "NotebookEdit":
+      return { oldText: data.old_source ?? null };
+    case "Write":
+      return {
+        type: data.type,
+        structuredPatch: data.structuredPatch,
+        lines:
+          typeof data.content === "string"
+            ? data.content === ""
+              ? 0
+              : data.content.replace(/\r?\n$/, "").split("\n").length
+            : undefined,
+      };
+    case "Glob":
+      return {
+        totalMatches: data.totalMatches,
+        numFiles: data.numFiles,
+        countIsComplete: data.countIsComplete,
+        truncated: data.truncated,
+      };
+    case "Grep":
+      return {
+        mode: data.mode,
+        numFiles: data.numFiles,
+        numMatches: data.numMatches,
+        numLines: data.numLines,
+      };
+    case "WebFetch":
+      return { bytes: data.bytes, code: data.code, codeText: data.codeText };
+    case "WebSearch":
+      return {
+        searchCount: data.searchCount,
+        durationSeconds: data.durationSeconds,
+      };
+    case "Bash":
+    case "PowerShell":
+      if (data.backgroundTaskId) return { backgroundTaskId: data.backgroundTaskId };
+      break;
+    case "Monitor":
+      return { backgroundTaskId: data.taskId };
+  }
+}
+
+async function content(
+  reply: ClaudeReply,
+  args: Record<string, unknown>,
+  model: ModelLookup | undefined,
+  env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+) {
+  if (typeof reply.blocks === "string") return [{ type: "text" as const, text: reply.blocks }];
+  if (!Array.isArray(reply.blocks)) throw new Error("Claude tool returned no content");
+  const result: Content[] = [];
+  for (const b of reply.blocks) {
+    if (b.type === "text") result.push({ type: "text", text: b.text });
+    else if (b.type === "image" && b.source.type === "base64")
+      result.push({ type: "image", data: b.source.data, mimeType: b.source.media_type });
+    else if (
+      b.type === "document" &&
+      b.source.type === "base64" &&
+      b.source.media_type === "application/pdf"
+    ) {
+      const input = (await model?.())?.input;
+      if (!input || input.includes("pdf"))
+        result.push({
+          type: "file",
+          mimeType: b.source.media_type,
+          uri: `data:application/pdf;base64,${b.source.data}`,
+          ...(typeof args.file_path === "string" && { name: basename(args.file_path) }),
+        });
+      else result.push(...(await pdfPages(b.source.data, input.includes("image"), env, signal)));
+    } else throw new Error(`Unsupported Claude tool result: ${b.type}`);
+  }
+  return result;
+}
+
 async function connect(
   cwd: string,
   shell: Shell | undefined,
-  env: NodeJS.ProcessEnv,
+  parent: NodeJS.ProcessEnv,
   deliver: Deliver | undefined,
   owners: Map<string, NativeTool>,
 ) {
-  const preload = new URL("../src/claude-render.mjs", import.meta.url).href;
-  const option = `--preload=data:text/javascript,${encodeURIComponent(`await import(${JSON.stringify(preload)})`)}`;
-  const transport = new StdioTransport({
-    command: "claude",
-    args: ["mcp", "serve"],
-    cwd,
-    inheritEnv: false,
-    env: {
-      ...env,
-      ...shellEnvironment(shell, env),
-      BUN_OPTIONS: [env.BUN_OPTIONS, option].filter(Boolean).join(" "),
+  const env = { ...parent, ...shellEnvironment(shell, parent) };
+  const names = [...categories.keys()];
+  const catalog = await discover(cwd, env, names);
+  let host: ReturnType<typeof execution> | undefined,
+    closed = false,
+    stop: NativeTool | undefined;
+  const disconnected = () => closed;
+  const tools: NativeTool[] = catalog.flatMap((t) => {
+    const category = categories.get(t.name);
+    if (!category) return [];
+    return [
+      {
+        name: t.name,
+        category,
+        description: t.description,
+        parameters: t.input_schema,
+        disconnected,
+        async call(args, signal, ctx) {
+          const id = args.task_id ?? args.shell_id;
+          const owner =
+            t.name === "TaskStop" && typeof id === "string" ? owners.get(id) : undefined;
+          if (owner && owner !== stop) return owner.call(args, signal, ctx);
+          host ??= execution(cwd, { ...env, ...ctx?.shellEnv }, names, deliver)
+            .then((h) => {
+              void h.transport.closed.then(() => {
+                closed = true;
+                for (const [id, t] of owners) if (t === stop) owners.delete(id);
+              });
+              return h;
+            })
+            .catch((e) => {
+              closed = true;
+              throw e;
+            });
+          const { reply } = await (await host).turn({ name: t.name, args }, signal, ctx);
+          if (!reply) throw new Error(`Claude did not execute ${t.name}`);
+          const fields = displayFields(t.name, reply.data);
+          if (
+            stop &&
+            fields &&
+            "backgroundTaskId" in fields &&
+            typeof fields.backgroundTaskId === "string"
+          )
+            owners.set(fields.backgroundTaskId, stop);
+          if (t.name === "TaskStop" && !reply.error && typeof id === "string") owners.delete(id);
+          return {
+            content: await content(reply, args, ctx?.model, env, signal),
+            ...(fields && { details: fields }),
+            ...(reply.error && { isError: true }),
+          };
+        },
+      },
+    ];
+  });
+  stop = tools.find((t) => t.name === "TaskStop");
+  return {
+    tools,
+    disconnected,
+    async close() {
+      closed = true;
+      if (host)
+        await host.then(
+          (h) => h.close(),
+          () => {},
+        );
     },
-  });
-  const shellEnv = new AsyncLocalStorage<ShellEnv | undefined>();
-  const send = transport.send.bind(transport);
-  transport.send = (message, ...rest) => {
-    const env = shellEnv.getStore();
-    if (env && "method" in message && message.method === "tools/call" && record(message.params))
-      message = {
-        ...message,
-        params: {
-          ...message.params,
-          _meta: {
-            ...(record(message.params._meta) && message.params._meta),
-            "born-native/shellEnv": env,
-          },
-        },
-      };
-    return send(message, ...rest);
   };
-  const client = new McpClient({
-    name: "born-native",
-    version: "0.1.1",
-    requestTimeoutMs: 0,
-  });
-  let closed = false;
-  let stop: NativeTool | undefined;
-  client.onClose(() => {
-    closed = true;
-    for (const [id, t] of owners) if (t === stop) owners.delete(id);
-  });
-  client.onNotification("notifications/born-native/task", (params) => {
-    if (!record(params) || typeof params.content !== "string") return;
-    void Promise.resolve(
-      deliver?.({
-        kind: "task-notification",
-        content: params.content,
-        details: { taskId: params.taskId },
-      }),
-    ).catch((error) => console.error("Claude notification:", error));
-  });
-  try {
-    await client.connect(transport);
-    const listed = await client.listTools();
-    if (!transport.stderr.includes("born-native: Claude renderer ready"))
-      throw new Error("Claude Code did not load its model-facing MCP renderer");
-    const tools: NativeTool[] = listed.flatMap((tool) => {
-      const category = categories.get(tool.name);
-      if (!category) return [];
-      return [
-        {
-          disconnected: () => closed,
-          name: tool.name,
-          category,
-          description: tool.description ?? tool.name,
-          parameters: normalizeMcpInputSchema(tool.inputSchema),
-          async call(args, signal, context) {
-            const id = args.task_id ?? args.shell_id;
-            const owner =
-              tool.name === "TaskStop" && typeof id === "string" ? owners.get(id) : undefined;
-            if (owner && owner !== stop) return owner.call(args, signal, context);
-            const result = await shellEnv.run(context?.shellEnv, () =>
-              client.callTool(tool.name, args, {
-                ...(signal && { signal }),
-                ...(context?.update && {
-                  onProgress: ({ message }) => {
-                    if (message)
-                      context.update?.({
-                        content: [{ type: "text", text: message }],
-                      });
-                  },
-                }),
-              }),
-            );
-            const { content: raw, structuredContent, ...metadata } = result;
-            const options: McpModelContentOptions = {
-              async saveOutput(data, extension) {
-                const path = join(tmpdir(), `claude-${randomUUID()}${extension}`);
-                await writeFile(path, data, { flag: "wx", mode: 0o600 });
-                return path;
-              },
-            };
-            const content: Content[] = [];
-            let hasDocument = false;
-            for (const block of raw) {
-              const doc = block.type === "resource" ? block.resource : undefined;
-              if (!result.isError && doc?.mimeType === "application/pdf" && "blob" in doc) {
-                hasDocument = true;
-                const input = (await context?.model?.())?.input;
-                if (!input || input.includes("pdf"))
-                  content.push({
-                    type: "file",
-                    uri: `data:application/pdf;base64,${doc.blob}`,
-                    mimeType: doc.mimeType,
-                    ...(typeof args.file_path === "string" && { name: basename(args.file_path) }),
-                  });
-                else
-                  content.push(...(await pdfPages(doc.blob, input.includes("image"), env, signal)));
-              } else
-                content.push(...(await toMcpModelContent("claude", { content: [block] }, options)));
-            }
-            if (!raw.length) content.push(...(await toMcpModelContent("claude", result, options)));
-            const fields = result._meta?.["born-native/display"];
-            if (stop && record(fields) && typeof fields.backgroundTaskId === "string")
-              owners.set(fields.backgroundTaskId, stop);
-            if (tool.name === "TaskStop" && !result.isError && typeof id === "string")
-              owners.delete(id);
-            return {
-              content,
-              details:
-                hasDocument || isDeepStrictEqual(raw, content)
-                  ? metadata
-                  : { ...metadata, content: raw },
-              ...(result.isError && { isError: true }),
-              ...(structuredContent !== undefined && {
-                structuredContent: structuredContent as Json,
-              }),
-            };
-          },
-        },
-      ];
-    });
-    stop = tools.find((t) => t.name === "TaskStop");
-    return { tools, disconnected: () => closed, close: () => client.close() };
-  } catch (error) {
-    await client.close();
-    const diagnostic = transport.stderr.replace("born-native: Claude renderer ready", "").trim();
-    throw new Error(
-      [error instanceof Error ? error.message : String(error), diagnostic]
-        .filter(Boolean)
-        .join("\n"),
-      { cause: error },
-    );
-  }
 }
 
 export function claude(

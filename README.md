@@ -52,7 +52,7 @@ Use `source/tool:alias` to rename an imported tool, either standalone or alongsi
 
 The top-level `shell` setting requests `bash`, `pwsh`, or `zsh` when selecting a whole `shell` source. Omitting `shell` uses the source's default, and an explicit shell tool or Codex `shell` argument takes precedence. DeepSeek Harness offers the shells registered by its profile, and Claude Code's `Bash` tool on Windows requires Git Bash.
 
-For `claude/Read`, models that accept PDF attachments receive the original document. Other models receive extracted text and, when supported, page images. This conversion uses Poppler's `pdftotext` and `pdftoppm` on `PATH`.
+The Claude Code source requires permission to load a [session-local mod](https://code.claude.com/docs/en/plugins/mods/overview). For `claude/Read`, models that accept PDF attachments receive the original document. Other models receive extracted text and, when supported, page images. This conversion uses Poppler's `pdftotext` and `pdftoppm` on `PATH`.
 
 Dots in tool names become underscores when registered, so `codex/web.run` is exposed as `web_run`.
 
