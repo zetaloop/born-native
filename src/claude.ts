@@ -78,7 +78,7 @@ async function connect(
   });
   const client = new McpClient({
     name: "born-native",
-    version: "0.1.0",
+    version: "0.1.1",
     requestTimeoutMs: 0,
   });
   let closed = false;
