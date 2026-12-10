@@ -3,26 +3,11 @@ import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
 
 import { programBindings } from "./dsh-program.mjs";
+import { categories } from "./dsh-tools.mjs";
 import { programClient } from "./program-worker.mjs";
 
 export const name = "born-native";
 export const inject = ["appReady", "appExit", "agents", "tools", "llm"];
-const categories = new Map([
-  ["read", "edit"],
-  ["read_image", "edit"],
-  ["write", "edit"],
-  ["edit", "edit"],
-  ["glob", "grep"],
-  ["grep", "grep"],
-  ["bash", "shell"],
-  ["pwsh", "shell"],
-  ["zsh", "shell"],
-  ["job_list", "shell"],
-  ["job_output", "shell"],
-  ["job_kill", "shell"],
-  ["web_search", "search"],
-  ["web_fetch", "search"],
-]);
 const modelSelection = { provider: "born-native", model: "external" };
 
 function displayMeta(tool, args, result, display) {

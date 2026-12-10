@@ -2,6 +2,8 @@ import { structuredPatchHunks } from "@oh-my-pi/pi-natives";
 import { jsx } from "@oh-my-pi/pi-tui";
 import { parseUnifiedDiff } from "@oh-my-pi/pi-tui/text/diff";
 
+import { categories as claude } from "./claude.ts";
+import { toolCategories as codex } from "./codex.ts";
 import {
   callNotes,
   callSubject,
@@ -13,8 +15,56 @@ import {
   shellDisplay,
   text,
 } from "./display.ts";
+import { categories as dsh } from "./dsh-tools.mjs";
 
 const caption = (value, style = "muted") => jsx("text", { spans: [{ t: value, s: style }] });
+
+const sessions = new Set();
+let restore;
+
+// OMP's transcript presenter API customizes compact rows; full cards take their hooks from spec.tool.
+export async function renderHistory(session, builtins) {
+  const { InteractiveMode } = await import("@oh-my-pi/pi-coding-agent/modes/interactive-mode");
+  if (!sessions.size) {
+    const tools = new Map();
+    for (const [source, names] of [
+      ["omp", builtins],
+      [
+        "pi",
+        [
+          ["ls", "grep"],
+          ["powershell", "shell"],
+          ["codemode", "codemode"],
+        ],
+      ],
+      ["dsh", [...dsh, ["run_code", "codemode"]]],
+      ["claude", claude],
+      ["codex", Object.entries(codex)],
+    ]) {
+      for (const [nativeName, category] of names) {
+        const name = nativeName.replaceAll(".", "_");
+        tools.set(name, tools.has(name) ? undefined : { name, category, source });
+      }
+    }
+    const ui = InteractiveMode.prototype;
+    const original = ui.presentToolCall;
+    function present(spec, options) {
+      const tool = tools.get(spec.name);
+      if (!spec.tool && tool && sessions.has(this.viewSession))
+        spec = { ...spec, tool: toolRenderers(tool, spec.cwd) };
+      return original.call(this, spec, options);
+    }
+    ui.presentToolCall = present;
+    restore = () => {
+      if (ui.presentToolCall === present) ui.presentToolCall = original;
+    };
+  }
+  sessions.add(session);
+  return () => {
+    sessions.delete(session);
+    if (!sessions.size) restore();
+  };
+}
 
 export function toolRenderers({ name, category, source }, cwd) {
   return {

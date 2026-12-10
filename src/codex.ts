@@ -40,7 +40,7 @@ interface Invocation {
   signal?: AbortSignal;
 }
 
-const toolCategories = {
+export const toolCategories = {
   apply_patch: "edit",
   view_image: "edit",
   "web.run": "search",

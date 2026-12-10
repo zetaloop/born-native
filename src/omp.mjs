@@ -15,7 +15,7 @@ import {
 } from "./catalog.ts";
 import { loading } from "./loading.ts";
 import { evalBindings } from "./omp-eval.mjs";
-import { toolRenderers } from "./omp-render.mjs";
+import { renderHistory, toolRenderers } from "./omp-render.mjs";
 import { approval } from "./permissions.ts";
 import { branchStore, ProgramTurns } from "./program.ts";
 import { readSettings } from "./settings.ts";
@@ -91,13 +91,12 @@ function definition(name, tool, cwd, bindings) {
 
 export default async function bornNative(omp) {
   const settings = await readSettings("omp");
-  if (!Object.keys(settings.providers ?? {}).length) return;
   let session, registry, toolSession, sources, requested;
   let catalog = [];
   const changed = new Map(),
     owned = new Map();
   const restoreDocs = [];
-  let releaseEval;
+  let releaseEval, releaseHistory;
   const turns = new ProgramTurns();
   let queue = Promise.resolve();
   function programTools() {
@@ -346,6 +345,8 @@ export default async function bornNative(omp) {
     turns.set(false);
 
     await queue.catch(() => {});
+    releaseHistory?.();
+    releaseHistory = undefined;
     releaseEval?.close();
     releaseEval = undefined;
     if (session && (changed.size || owned.size)) {
@@ -360,10 +361,11 @@ export default async function bornNative(omp) {
     await Promise.all(Object.values(previous ?? {}).map((s) => s.close()));
     queue = Promise.resolve();
   }
-  async function start() {
+  async function start(_event, context) {
     await close();
     session = hostSession(omp);
-    if (session.restrictToolNames) return;
+    if (context.ui.supportsEditor) releaseHistory = await renderHistory(session, categories);
+    if (session.restrictToolNames || !Object.keys(settings.providers ?? {}).length) return;
     toolSession = session
       .getAllToolNames()
       .filter((n) => session.hasBuiltInTool(n))

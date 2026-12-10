@@ -15,7 +15,7 @@ import { spawnSync } from "cross-spawn";
 import { type Category, record, type Settings, type Shell, shellSelection } from "./settings.ts";
 import type { Deliver, Json, NativeTool, Source } from "./source.ts";
 
-const categories = new Map<string, Category>([
+export const categories = new Map<string, Category>([
   ["Read", "edit"],
   ["Write", "edit"],
   ["Edit", "edit"],

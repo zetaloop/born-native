@@ -1,0 +1,16 @@
+export const categories = new Map([
+  ["read", "edit"],
+  ["read_image", "edit"],
+  ["write", "edit"],
+  ["edit", "edit"],
+  ["glob", "grep"],
+  ["grep", "grep"],
+  ["bash", "shell"],
+  ["pwsh", "shell"],
+  ["zsh", "shell"],
+  ["job_list", "shell"],
+  ["job_output", "shell"],
+  ["job_kill", "shell"],
+  ["web_search", "search"],
+  ["web_fetch", "search"],
+]);
