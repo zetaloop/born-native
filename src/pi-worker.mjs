@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -28,8 +29,13 @@ function open(send) {
   settings.setProjectTrusted(
     new ProjectTrustStore(dir).get(cwd) ?? settings.getDefaultProjectTrust() === "always",
   );
-  const bashOptions = {
+  const shellEnv = new AsyncLocalStorage();
+  const shellOptions = {
     exposeSessionEnvironment: false,
+    spawnHook: (s) => ({ ...s, env: { ...s.env, ...shellEnv.getStore() } }),
+  };
+  const bashOptions = {
+    ...shellOptions,
     commandPrefix: settings.getShellCommandPrefix(),
   };
   const tools = new Map(
@@ -55,9 +61,7 @@ function open(send) {
             ...bashOptions,
             shellPath: settings.getShellPath(),
           }),
-          createPowerShellToolDefinition(cwd, {
-            exposeSessionEnvironment: false,
-          }),
+          createPowerShellToolDefinition(cwd, shellOptions),
         ],
       ],
     ].flatMap(([category, defs]) => defs.map((t) => [t.name, { category, ...t }])),
@@ -198,18 +202,20 @@ function open(send) {
           }
         };
       }
-      const result = await tool.execute(
-        params.token,
-        args,
-        signal,
-        params.observe
-          ? (r) =>
-              send({
-                method: "update",
-                params: { token: params.token, result: r },
-              })
-          : undefined,
-        ctx,
+      const result = await shellEnv.run(params.shellEnv, () =>
+        tool.execute(
+          params.token,
+          args,
+          signal,
+          params.observe
+            ? (r) =>
+                send({
+                  method: "update",
+                  params: { token: params.token, result: r },
+                })
+            : undefined,
+          ctx,
+        ),
       );
       return {
         ...(params.structured === false

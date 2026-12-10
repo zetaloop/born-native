@@ -96,6 +96,7 @@ export function pi(settings: Settings, environment = () => process.env): Source 
                 args,
                 shell: shells.requested.get(t.name),
                 token,
+                shellEnv: context?.shellEnv,
                 observe: !!context?.update,
                 structured: context?.structured,
                 ...(context?.program && {
