@@ -195,7 +195,7 @@ function title(name: string, subject: unknown, theme: Theme) {
     .join(" ");
 }
 
-function renderers(name: string, cwd: string, source?: string): ToolRenderers {
+function renderers(name: string, cwd: string, source?: string): ToolRenderers | undefined {
   switch (name) {
     case "read": {
       const read = builtIn(createReadToolDefinition, cwd);
@@ -535,12 +535,14 @@ function renderers(name: string, cwd: string, source?: string): ToolRenderers {
         },
       };
     }
-    default:
-      return {};
   }
 }
 
-export function toolRenderers(name: string, cwd: string, source?: string): ToolRenderers {
+export function toolRenderers(
+  name: string,
+  cwd: string,
+  source?: string,
+): ToolRenderers | undefined {
   if (source === "pi") {
     const factories = {
       read: createReadToolDefinition,
@@ -556,7 +558,7 @@ export function toolRenderers(name: string, cwd: string, source?: string): ToolR
       return builtIn(factories[name as keyof typeof factories], cwd);
   }
   const base = renderers(name, cwd, source);
-  const render = base.renderResult;
+  const render = base?.renderResult;
   if (!render) return base;
   return {
     ...base,

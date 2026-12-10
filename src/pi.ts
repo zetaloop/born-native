@@ -315,6 +315,11 @@ export function registerSources(
   let dirty = true;
   let clearLoading: (() => void) | undefined;
 
+  pi.registerToolRenderer(
+    (name, next) =>
+      next() ?? toolRenderers(name, host?.session.sessionManager.getCwd() ?? process.cwd()),
+  );
+
   async function select(ctx: ExtensionContext, model: ExtensionContext["model"]) {
     if (!host) return;
     const { session, configured } = host;
