@@ -11,7 +11,15 @@ import { searchRoute } from "./codex-search.ts";
 import { codexServer } from "./codex-server.ts";
 import type { localEndpoint } from "./endpoint.ts";
 import { record, type Settings } from "./settings.ts";
-import type { Confirm, ConversationText, NativeTool, Result, Source, Update } from "./source.ts";
+import type {
+  Confirm,
+  ConversationText,
+  NativeTool,
+  Result,
+  ShellEnv,
+  Source,
+  Update,
+} from "./source.ts";
 
 interface Invocation {
   unwatch?: () => void;
@@ -59,6 +67,7 @@ async function start(
   handles: ReturnType<CodexHandles["session"]>,
   permissionMode: string,
   writableRoots: string[],
+  shellEnv?: ShellEnv,
 ) {
   let calls: Invocation[] = [];
   let completion: PromiseWithResolvers<void> | undefined;
@@ -688,6 +697,12 @@ async function start(
         }),
         config: {
           ...channel.config,
+          ...Object.fromEntries(
+            Object.entries(shellEnv ?? {}).map(([k, v]) => [
+              `shell_environment_policy.set.${k}`,
+              v,
+            ]),
+          ),
           model_catalog_json: path,
           ...(route
             ? { ...route.threadConfig, "features.standalone_web_search": true }
@@ -725,7 +740,7 @@ export function codex(
   const handles = new Map<string, CodexHandles>();
   return {
     channel: (category) => (category === "search" || category === "codemode" ? category : "tools"),
-    async tools(cwd, choices) {
+    async tools(cwd, choices, _model, shellEnv) {
       const groups = Map.groupBy(choices, ({ category }) =>
         category === "search" ? "search" : category === "codemode" ? "program" : "tools",
       );
@@ -760,6 +775,7 @@ export function codex(
                 ids.session(),
                 permissionMode,
                 writableRoots,
+                shellEnv,
               ).catch((error) => {
                 sessions.delete(key);
                 throw error;
