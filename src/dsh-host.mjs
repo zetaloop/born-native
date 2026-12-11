@@ -250,13 +250,17 @@ function attach(ctx, service, config) {
             reason: `${title}\n${message}`,
             signal: exec.signal,
           })) === "allowed-once";
-        const mode = ctx.get("sandboxPolicy")?.resolve({ session: exec.agent.session }).mode;
-        if (
-          !replacements.has(exec) &&
-          mode !== "danger-full-access" &&
+        const fullAccess =
+          ctx.get("sandboxPolicy")?.resolve({ session: exec.agent.session }).mode ===
+          "danger-full-access";
+        const needsApproval =
+          !fullAccess &&
           tool.source !== "codex" &&
           tool.source !== "dsh" &&
-          approval(tool, args) !== "read" &&
+          approval(tool, args) !== "read";
+        if (
+          !replacements.has(exec) &&
+          needsApproval &&
           !(await confirm(name, "This tool executes outside the session's file sandbox."))
         )
           throw new Error(`Permission denied for ${name}`);
@@ -278,6 +282,7 @@ function attach(ctx, service, config) {
               searchHistory: history,
               userText: () => history().at(-1)?.text,
               confirm,
+              approved: fullAccess || needsApproval,
             });
         const meta = presentation(tool, args, result, cwd);
         // DSH programs receive a foreground process value even for a nonzero exit.

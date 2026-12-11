@@ -82,6 +82,7 @@ function preview(body: string, expanded: boolean, theme: Theme, format = (s: str
 
 function diffLines(diff: string) {
   return diff
+    .replace(/^--- [^\n]*\n\+\+\+ [^\n]*\n/, "")
     .replace(/\r?\n$/, "")
     .split(/\r?\n/)
     .map((line) => (/^[ +-]/.test(line) ? `${line[0]} ${line.slice(1)}` : line));
@@ -238,9 +239,19 @@ function renderers(name: string, cwd: string, source?: string): ToolRenderers | 
       const write = builtIn(createWriteToolDefinition, cwd);
       return {
         ...write,
+        renderCall(raw, theme, ctx) {
+          const args = argumentsOf(raw);
+          return write.renderCall({ ...args, content: args.content ?? args.contents }, theme, ctx);
+        },
         renderResult(result, options, theme, ctx) {
           if (options.expanded && !options.isPartial && !ctx.isError) {
-            const lines = patchFiles(nativeDetails(result), theme, ctx.cwd, true);
+            const data = nativeDetails(result);
+            const lines = patchFiles(
+              data.operation === "create" ? fileChanges(data, argumentsOf(ctx.args))[0] : data,
+              theme,
+              ctx.cwd,
+              true,
+            );
             return new Text(`\n${[outputText(result), ...lines].filter(Boolean).join("\n")}`, 0, 0);
           }
           return write.renderResult(result, options, theme, ctx);
@@ -383,12 +394,19 @@ function renderers(name: string, cwd: string, source?: string): ToolRenderers | 
     case "Edit":
     case "edit":
     case "apply_patch":
+    case "StrReplace":
+    case "EditNotebook":
     case "NotebookEdit":
       return {
         renderCall(raw, theme, ctx) {
           const args = argumentsOf(raw);
-          const path = pathLabel(args.file_path ?? args.notebook_path ?? args.path, ctx.cwd);
-          const label = [path, args.cell_id, args.edit_mode].filter(Boolean).join(" ");
+          const path = pathLabel(
+            args.file_path ?? args.notebook_path ?? args.target_notebook ?? args.path,
+            ctx.cwd,
+          );
+          const label = [path, args.cell_id ?? args.cell_idx?.toString(), args.edit_mode]
+            .filter(Boolean)
+            .join(" ");
           let value = title(name, label, theme);
           if (name === "apply_patch" && (ctx.isPartial || ctx.isError)) {
             const input = text(args.input)
@@ -486,6 +504,7 @@ function renderers(name: string, cwd: string, source?: string): ToolRenderers | 
         },
       };
     case "TaskStop":
+    case "Delete":
     case "wait":
     case "lsp": {
       return {

@@ -13,7 +13,7 @@ Install Born Native in your agent:
 | [OpenCode](https://github.com/anomalyco/opencode)                   | `opencode plugin add @zetaloop/born-native`              |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | `dsh plugin --profile desktop add @zetaloop/born-native` |
 
-Install the CLI for each source you select: `codex`, `claude`, `dsh`, `pi`, or `omp`. Each source uses its own local login and settings.
+Install the CLI for each source you select: `codex`, `claude`, `dsh`, `grok` (Grok Build 2.x), `pi`, or `omp`. Each source uses its own local login and settings.
 
 For DeepSeek Harness, pass the profile you run to `--profile`, such as `desktop` or `web`. In OpenCode, list `@zetaloop/born-native` before other external plugins in `opencode.json` so it sees unmodified built-in tools.
 
@@ -47,6 +47,7 @@ Use `source/tool:alias` to rename an imported tool, either standalone or alongsi
 | `codex`  | `apply_patch`, `view_image`                                     | `exec_command`, `write_stdin`                        |                                    | `web.run`                 | `exec`, `wait` |
 | `claude` | `Read`, `Write`, `Edit`, `NotebookEdit`                         | `Bash`, `PowerShell`, `TaskStop`, `Monitor`          | `Glob`, `Grep`                     | `WebSearch`, `WebFetch`   |                |
 | `dsh`    | `read`, `read_image`, `write`, `edit`                           | `bash`, `pwsh`, `job_list`, `job_output`, `job_kill` | `glob`, `grep`                     | `web_search`, `web_fetch` | `run_code`     |
+| `grok`   | `Read`, `Write`, `StrReplace`, `EditNotebook`, `Delete`         |                                                      |                                    |                           |                |
 | `pi`     | `read`, `write`, `edit`                                         | `bash`, `powershell`                                 | `grep`, `find`, `ls`               |                           | `codemode`     |
 | `omp`    | `read`, `write`, `edit`, `ast_edit`, `lsp`, `resolve`, `reject` | `bash`, `wait`                                       | `glob`, `grep`, `ast_grep`, `find` | `web_search`              | `eval`         |
 

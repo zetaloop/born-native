@@ -171,7 +171,7 @@ export function callSubject(name: string, args: Record<string, unknown>, cwd: st
   return (
     text(args.cmd ?? args.command ?? args.url ?? args.query ?? args.pattern ?? args.job_id) ||
     (Array.isArray(args.queries) ? args.queries.map(text).join(", ") : "") ||
-    pathLabel(args.file_path ?? args.path ?? args.notebook_path, cwd)
+    pathLabel(args.file_path ?? args.path ?? args.notebook_path ?? args.target_notebook, cwd)
   );
 }
 
@@ -239,7 +239,7 @@ export function fileChanges(
   data: Record<string, unknown>,
   args: Record<string, unknown>,
 ): FileChange[] {
-  const path = text(args.file_path ?? args.notebook_path ?? args.path);
+  const path = text(args.file_path ?? args.notebook_path ?? args.target_notebook ?? args.path);
   if (typeof data.patch === "string") return [{ path, unified: data.patch }];
   if (Array.isArray(data.changes))
     return data.changes.flatMap((c): FileChange[] => {
@@ -267,8 +267,9 @@ export function fileChanges(
         newText: data.newText,
       },
     ];
-  if (data.operation === "create" && typeof args.content === "string")
-    return [{ path: text(data.path) || path, oldText: null, newText: args.content }];
+  const contents = args.content ?? args.contents;
+  if (data.operation === "create" && typeof contents === "string")
+    return [{ path: text(data.path) || path, oldText: null, newText: contents }];
   if (Array.isArray(data.diffs))
     return data.diffs.filter(
       (d) =>

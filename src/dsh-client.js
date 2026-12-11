@@ -6,7 +6,7 @@ window.__ModuleLoader__.load({
     const groups = {
       bash: ["exec_command", "write_stdin", "Bash", "PowerShell", "TaskStop", "wait"],
       read: ["Read", "view_image"],
-      edit: ["Edit", "Write", "NotebookEdit", "lsp"],
+      edit: ["Edit", "Write", "NotebookEdit", "StrReplace", "EditNotebook", "Delete", "lsp"],
       search: ["Glob", "Grep", "WebFetch", "WebSearch", "web_run"],
     };
     const icons = {
@@ -51,6 +51,7 @@ window.__ModuleLoader__.load({
           args.text("command") ||
           args.text("file_path") ||
           args.text("notebook_path") ||
+          args.text("target_notebook") ||
           args.text("path") ||
           args.text("query") ||
           args.text("pattern") ||
@@ -69,8 +70,8 @@ window.__ModuleLoader__.load({
       const diffs = useMemo(() => {
         if (view && Object.hasOwn(view, "oldText")) {
           const newText =
-            toolName === "Write"
-              ? args.text("content")
+            (view.title ?? toolName) === "Write"
+              ? (args.text("content") ?? args.text("contents"))
               : args.text("edit_mode") === "delete"
                 ? ""
                 : args.text("new_source");

@@ -16,6 +16,7 @@ import {
   text,
 } from "./display.ts";
 import { categories as dsh } from "./dsh-tools.mjs";
+import { editors as grok } from "./grok.ts";
 
 const caption = (value, style = "muted") => jsx("text", { spans: [{ t: value, s: style }] });
 
@@ -46,6 +47,8 @@ export async function renderHistory(session, builtins) {
         tools.set(name, tools.has(name) ? undefined : { name, category, source });
       }
     }
+    for (const name of grok)
+      if (!tools.has(name)) tools.set(name, { name, category: "edit", source: "grok" });
     const ui = InteractiveMode.prototype;
     const original = ui.presentToolCall;
     function present(spec, options) {

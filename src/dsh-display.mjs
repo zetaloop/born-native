@@ -42,7 +42,7 @@ export function presentation(tool, args, result, cwd) {
   const row = { title, summary: subject };
   const summary = compactSummary(name, data, args);
   if (summary) row.summarySuffix = summary;
-  const file = args.file_path ?? args.notebook_path ?? args.path;
+  const file = args.file_path ?? args.notebook_path ?? args.target_notebook ?? args.path;
   if (category === "shell") {
     const raw = result.content
       .filter((b) => b.type === "text")
@@ -70,7 +70,8 @@ export function presentation(tool, args, result, cwd) {
       const changes = fileChanges(data, args);
       if (
         changes.length &&
-        (name === "NotebookEdit" || (name === "Write" && data.type === "create"))
+        (name === "NotebookEdit" ||
+          (name === "Write" && (data.type === "create" || data.operation === "create")))
       )
         return { bornNative: { ...row, oldText: changes[0].oldText } };
       const diffs = changes.flatMap(fileDiffs);

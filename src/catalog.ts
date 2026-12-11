@@ -1,6 +1,7 @@
 import { claude } from "./claude.ts";
 import { codex } from "./codex.ts";
 import { dsh } from "./dsh.ts";
+import { grok } from "./grok.ts";
 import { omp } from "./omp-source.ts";
 import { pi } from "./pi-source.ts";
 import { programValue } from "./program.ts";
@@ -37,6 +38,7 @@ export function createSources(
     codex: reconnect(codex(settings, environment, permissionMode, writableRoots), shellEnv),
     claude: reconnect(claude(settings, environment, deliver), shellEnv),
     dsh: reconnect(dsh(settings, permissionMode, environment, deliver, writableRoots), shellEnv),
+    grok: reconnect(grok(environment)),
     pi: reconnect(pi(settings, environment), shellEnv),
     omp: reconnect(omp(settings, environment, deliver), shellEnv),
   };
