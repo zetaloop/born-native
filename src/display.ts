@@ -145,7 +145,7 @@ export function webOperation(op: string, item: Record<string, unknown>) {
 }
 
 export function callSubject(name: string, args: Record<string, unknown>, cwd: string) {
-  if (name === "TaskStop") return text(args.task_id);
+  if (name === "TaskStop" || name === "Await") return text(args.task_id);
   if (name === "wait" && args.cell_id != null) return `#${args.cell_id}`;
   if (name === "lsp")
     return [text(args.action), pathLabel(args.file, cwd)].filter(Boolean).join(" ");
@@ -186,10 +186,11 @@ export function callSubject(name: string, args: Record<string, unknown>, cwd: st
 export function callNotes(args: Record<string, unknown>, cwd: string, source?: string) {
   const timeout = args.timeout_ms ?? args.timeoutMs ?? args.timeout;
   return [
-    pathLabel(args.workdir, cwd),
+    pathLabel(args.workdir ?? args.working_directory, cwd),
     args.tty === true || args.pty === true ? "PTY" : "",
     args.async === true || args.run_in_background === true ? "background" : "",
     typeof args.yield_time_ms === "number" ? `yield ${args.yield_time_ms} ms` : "",
+    typeof args.block_until_ms === "number" ? `wait ${args.block_until_ms} ms` : "",
     typeof timeout === "number"
       ? `timeout ${timeout}${source === "omp" || source === "pi" ? "s" : " ms"}`
       : "",

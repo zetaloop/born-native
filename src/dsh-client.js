@@ -4,7 +4,16 @@ window.__ModuleLoader__.load({
     const { createElement: h, Fragment, useMemo } = require("react");
     const ui = require("@deepseek-ai/dsh-client-ui-primitives");
     const groups = {
-      bash: ["exec_command", "write_stdin", "Bash", "PowerShell", "TaskStop", "wait"],
+      bash: [
+        "exec_command",
+        "write_stdin",
+        "Bash",
+        "PowerShell",
+        "TaskStop",
+        "Shell",
+        "Await",
+        "wait",
+      ],
       read: ["Read", "view_image"],
       edit: ["Edit", "Write", "NotebookEdit", "StrReplace", "EditNotebook", "Delete", "lsp"],
       search: ["Glob", "Grep", "WebFetch", "WebSearch", "web_run"],
@@ -49,6 +58,7 @@ window.__ModuleLoader__.load({
         view?.summary ??
         (args.text("cmd") ||
           args.text("command") ||
+          args.text("task_id") ||
           args.text("file_path") ||
           args.text("notebook_path") ||
           args.text("target_notebook") ||

@@ -38,7 +38,7 @@ export function createSources(
     codex: reconnect(codex(settings, environment, permissionMode, writableRoots), shellEnv),
     claude: reconnect(claude(settings, environment, deliver), shellEnv),
     dsh: reconnect(dsh(settings, permissionMode, environment, deliver, writableRoots), shellEnv),
-    grok: reconnect(grok(environment)),
+    grok: reconnect(grok(environment, settings.shell, deliver, permissionMode), shellEnv),
     pi: reconnect(pi(settings, environment), shellEnv),
     omp: reconnect(omp(settings, environment, deliver), shellEnv),
   };

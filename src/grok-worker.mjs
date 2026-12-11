@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
@@ -24,7 +25,12 @@ function factories(bundle) {
         source:
           source.slice(0, start) +
           `init_managed_local_feature_flags();
-module.exports={createGrokStitchOptions,createGrokGitExecutor,createContext,createReadTool,createWriteTool,createDeleteTool,createStrReplaceTool,createEditNotebookTool,createGrepTool,createGlobTool,createGrokFeatures,createHeadlessHooksOverlay,startGrokHostServer,ConversationStateHandle,ConversationStateStructure,toRedactedConversationStateStructure,InMemoryBlobStore,PrivacyMode,MANAGED_LOCAL_FEATURE_FLAGS,FileOperationLockManager,InteractionHandler,buildDescriptionGeneratorProps,toolHookMode,getToolPreToolUse,raisingToolHooks};`,
+module.exports={createGrokStitchOptions,createGrokGitExecutor,createContext,createReadTool,createWriteTool,createDeleteTool,createStrReplaceTool,createEditNotebookTool,createGrepTool,createGlobTool,createShellTool,createAwaitTool,createGrokFeatures,createHeadlessHooksOverlay,startGrokHostServer,HeadlessBackgroundWorkRegistry,toProtoBackgroundTaskCompletion,renderBackgroundCompletionsNotification,conversationIdKey,turnIdKey,ConversationStateHandle,ConversationStateStructure,toRedactedConversationStateStructure,InMemoryBlobStore,PrivacyMode,MANAGED_LOCAL_FEATURE_FLAGS,FileOperationLockManager,InteractionHandler,buildDescriptionGeneratorProps,toolHookMode,getToolPreToolUse,raisingToolHooks,
+  setPowerShellEnv(getEnv) {
+    const render = wrapperCommandAndDump;
+    wrapperCommandAndDump = (...args) => powerShellEnvAssignments(getEnv()) + render(...args);
+  }
+};`,
       };
     },
   });
@@ -36,7 +42,7 @@ module.exports={createGrokStitchOptions,createGrokGitExecutor,createContext,crea
 }
 
 await serve(async (send) => {
-  const [, , bundle, addonPath] = process.argv;
+  const [, , bundle, addonPath, shell] = process.argv;
   const g = factories(bundle),
     cwd = process.cwd(),
     id = randomUUID(),
@@ -54,12 +60,52 @@ await serve(async (send) => {
   const host = await g.startGrokHostServer({ addonPath, env: process.env, log });
   const features = g.createGrokFeatures({ localLoop: true, hooks: { env: process.env } });
   const hookService = features.hooks.serve(host, { userHome: home, log });
+  const jobs = new g.HeadlessBackgroundWorkRegistry();
+  const scope = new AsyncLocalStorage();
+  // PowerShell restores its environment from the previous command after process startup.
+  const shellEnv = () => scope.getStore()?.shellEnv ?? {};
+  g.setPowerShellEnv(shellEnv);
+  const projectDir = join(tmpdir(), `born-native-grok-${id}`),
+    terminalsFolder = join(projectDir, "terminals");
+  let hint = shell;
+  if (
+    process.platform === "win32" &&
+    (shell === "bash" || (!shell && process.env.MSYSTEM && !process.env.EXEPATH))
+  ) {
+    const git = spawnSync("git", ["var", "GIT_SHELL_PATH"], {
+      encoding: "utf8",
+      windowsHide: true,
+    });
+    if (git.status === 0) hint = join(dirname(git.stdout.trim()), "bash.exe");
+  }
+  const waits = new Map();
+  function notify() {
+    const awaiting = new Set(waits.values());
+    const held = [],
+      pending = [];
+    for (const notice of jobs.pull(id)) {
+      if (awaiting.has(notice.id)) held.push(notice.id);
+      else pending.push(notice);
+    }
+    jobs.nack(held, { requeue: true });
+    jobs.ack(pending.map((n) => n.id));
+    if (pending.length)
+      send({
+        method: "notice",
+        params: {
+          content: g.renderBackgroundCompletionsNotification(
+            pending.map((n) => g.toProtoBackgroundTaskCompletion(n.payload)),
+          ),
+        },
+      });
+  }
+  jobs.setOnCompletionEnqueued(notify);
   const hooks = hookService.createHookExecutor({
     sessionId: id,
     workspacePath: cwd,
     workspaceTrusted: projectTrusted === true,
     approvalMode: () => "ask-every-time",
-    backgroundWorkRegistry: { listWork: () => [] },
+    backgroundWorkRegistry: jobs,
   });
   const calls = new Map(),
     decisions = new Map();
@@ -77,9 +123,17 @@ await serve(async (send) => {
         id: key,
         params: {
           call: op.toolCallId,
+          cwd,
           name: op.hookToolName ?? op.type,
-          path: op.details?.path,
-          reason: [op.details?.path, op.details?.reason].filter(Boolean).join("\n"),
+          path: op.details?.path ?? op.details?.workingDirectory,
+          command: op.details?.command,
+          reason: [
+            op.details?.command,
+            op.details?.path ?? op.details?.workingDirectory,
+            op.details?.reason,
+          ]
+            .filter(Boolean)
+            .join("\n"),
         },
       });
       return (await pending.promise)
@@ -106,7 +160,14 @@ await serve(async (send) => {
             deny: [],
             approvalMode: "ask-every-time",
             readBoundary: "workspace",
-            userConfiguredPolicy: { type: "workspace_write" },
+            userConfiguredPolicy: {
+              type:
+                scope.getStore()?.permissionMode === "danger-full-access"
+                  ? "insecure_none"
+                  : scope.getStore()?.permissionMode === "read-only"
+                    ? "workspace_readonly"
+                    : "workspace_readwrite",
+            },
           }),
         },
       },
@@ -116,7 +177,15 @@ await serve(async (send) => {
   const factory = stitch.createAgentHostExec({
     workspacePaths: [cwd],
     ripgrepPath: dirname(bundle),
-    projectDir: join(tmpdir(), `born-native-grok-${id}`),
+    projectDir,
+    configureSession: () => ({
+      overrides: {
+        userTerminalHint: hint,
+        shellExtraEnvProvider(_ctx, command) {
+          command.requestScopedEnv = { ...command.requestScopedEnv, ...shellEnv() };
+        },
+      },
+    }),
     wrapResources: ({ provider }) =>
       g.createHeadlessHooksOverlay({
         provider,
@@ -134,6 +203,7 @@ await serve(async (send) => {
   const resources = factory.createResources({
     sessionId: id,
     rootSessionId: id,
+    backgroundWorkRegistry: jobs,
     gitExecutor: g.createGrokGitExecutor(),
   });
   await hooks.hookExecutor.whenConfigReady();
@@ -152,7 +222,21 @@ await serve(async (send) => {
   );
   const locks = new g.FileOperationLockManager(),
     interaction = new g.InteractionHandler(
-      { sendUpdate: async () => {} },
+      {
+        sendUpdate: async (_ctx, { message }) => {
+          if (message.case !== "toolCallDelta") return;
+          const { callId, toolCallDelta } = message.value,
+            delta = toolCallDelta?.delta;
+          if (
+            delta?.case === "shellToolCallDelta" &&
+            ["stdout", "stderr"].includes(delta.value.delta.case)
+          )
+            send({
+              method: "output",
+              params: { call: callId, text: delta.value.delta.value.content },
+            });
+        },
+      },
       { recordToolCall: () => {} },
       id,
     );
@@ -168,6 +252,10 @@ await serve(async (send) => {
       },
     };
   const options = { promptVersion: version, featureFlags: flags, toolHooks };
+  const jobOptions = {
+    terminalsFolder,
+    enableJobCompletionNotifications: flags.disableBackgroundTaskFollowUp === false,
+  };
   // Grok's model steps get fresh tools; retaining Grep would cache matches across file changes.
   const tools = [
     () =>
@@ -182,6 +270,30 @@ await serve(async (send) => {
     () => g.createDeleteTool(resources, locks, state, version),
     () => g.createGrepTool(resources, version, flags),
     () => g.createGlobTool(resources, version),
+    () =>
+      g.createShellTool(
+        resources,
+        {
+          ...jobOptions,
+          enableBlockUntilMs: true,
+          enableTerminalFiles: true,
+          fileOutputThresholdBytes: 40000n,
+          enableJobProgressNotifications: flags.enableBackgroundTaskProgress,
+          enableCloseStdin: flags.closeStdin,
+        },
+        version,
+      ),
+    () =>
+      g.createAwaitTool(
+        resources,
+        {
+          ...jobOptions,
+          enableSubagentAwaiting: true,
+          enableBoundedSubagentAwait: true,
+          matchPatternOnPlainText: flags.shellPatternsMatchPlainText,
+        },
+        version,
+      ),
   ].map((create) => ({ create, tool: create() }));
   const props = g.buildDescriptionGeneratorProps(tools.map((entry) => entry.tool));
   return {
@@ -207,23 +319,49 @@ await serve(async (send) => {
         toolHooks.kind === "everyTool" && g.getToolPreToolUse(tool) === "none"
           ? g.raisingToolHooks({ tool, toolHooks })
           : tool;
-      const [ctx, cancel] = g.createContext().withCancel();
+      const [ctx, cancel] = g
+        .createContext()
+        .with(g.conversationIdKey, id)
+        .with(g.turnIdKey, p.id)
+        .withCancel();
       const abort = () => cancel(signal.reason);
       calls.set(p.id, signal);
+      if (t.name === "Await" && p.args.task_id) waits.set(p.id, p.args.task_id);
       signal.addEventListener("abort", abort, { once: true });
       try {
         let raw;
         try {
-          raw = await t.execute(ctx, interaction, [JSON.stringify(p.args)], {
-            toolCallId: p.id,
-            stateHandler: state,
-          });
+          raw = await scope.run(p, () =>
+            t.execute(ctx, interaction, [JSON.stringify(p.args)], {
+              toolCallId: p.id,
+              stateHandler: state,
+              workspacePaths: [cwd],
+            }),
+          );
         } catch (error) {
           signal.throwIfAborted();
           raw = t.serializeError(error).tool.value.result;
         }
         const result = await t.render(ctx, raw, { ...props, blobStore: store });
         const d = raw.result?.case === "success" && raw.result.value;
+        if (t.name === "Await" && d?.awaitResult?.case === "complete" && d.awaitResult.value.taskId)
+          jobs.suppress(id, d.awaitResult.value.taskId);
+        if (t.name === "Shell") {
+          const shell = raw.result;
+          return {
+            ...result,
+            isError: !["success", "backgrounded"].includes(shell?.case),
+            details: {
+              ...(!shell?.value?.shellId &&
+                shell?.case !== "backgrounded" &&
+                shell?.value?.exitCode !== undefined && { exitCode: shell.value.exitCode }),
+              ...(shell?.value?.shellId && {
+                jobId: String(shell.value.shellId),
+                kind: "background",
+              }),
+            },
+          };
+        }
         const details =
           d?.diffString?.startsWith("--- /dev/null\n") && t.name === "Write"
             ? { operation: "create" }
@@ -237,11 +375,14 @@ await serve(async (send) => {
         };
       } finally {
         calls.delete(p.id);
+        if (waits.delete(p.id)) notify();
         signal.removeEventListener("abort", abort);
         cancel();
       }
     },
     async close() {
+      jobs.close();
+      jobs.abortAllWork({ kind: "shell" }, { suppressWakeups: true });
       await resources.dispose();
       await factory.dispose();
       await hooks.dispose();

@@ -1,6 +1,14 @@
 import type { SelectedTool } from "./catalog.ts";
 
-const reads = new Set(["read", "Read", "read_image", "view_image", "job_list", "job_output"]);
+const reads = new Set([
+  "read",
+  "Read",
+  "read_image",
+  "view_image",
+  "job_list",
+  "job_output",
+  "Await",
+]);
 const lspReads = new Set([
   "diagnostics",
   "definition",

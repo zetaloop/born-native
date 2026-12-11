@@ -289,6 +289,7 @@ function renderers(name: string, cwd: string, source?: string): ToolRenderers | 
       };
     }
     case "exec_command":
+    case "Shell":
     case "write_stdin":
     case "bash":
     case "Bash":
@@ -305,7 +306,11 @@ function renderers(name: string, cwd: string, source?: string): ToolRenderers | 
         renderCall(raw, theme, ctx) {
           const args = argumentsOf(raw);
           const yieldTime =
-            typeof args.yield_time_ms === "number" ? `yield ${args.yield_time_ms} ms` : "";
+            typeof args.yield_time_ms === "number"
+              ? `yield ${args.yield_time_ms} ms`
+              : typeof args.block_until_ms === "number"
+                ? `wait ${args.block_until_ms} ms`
+                : "";
           if (name === "write_stdin")
             return new Text(
               title("terminal", args.session_id === undefined ? "" : `#${args.session_id}`, theme) +
@@ -329,15 +334,13 @@ function renderers(name: string, cwd: string, source?: string): ToolRenderers | 
                   : timeout / 1000
                 : undefined,
           };
-          const notes = [pathLabel(args.workdir, ctx.cwd)];
+          const notes = [pathLabel(args.workdir ?? args.working_directory, ctx.cwd)];
           if (args.async === true || args.run_in_background === true) notes.push("background");
           if (args.pty === true) notes.push("PTY");
           if (ctx.expanded && typeof args.description === "string")
             notes.push(text(args.description));
-          if (name === "exec_command") {
-            if (args.tty === true) notes.push("PTY");
-            if (yieldTime) notes.push(yieldTime);
-          }
+          if (name === "exec_command" && args.tty === true) notes.push("PTY");
+          if (yieldTime) notes.push(yieldTime);
           const call = renderCall(shellArgs, theme, {
             ...ctx,
             lastComponent: ctx.lastComponent instanceof Container ? undefined : ctx.lastComponent,
@@ -513,12 +516,20 @@ function renderers(name: string, cwd: string, source?: string): ToolRenderers | 
         },
       };
     case "TaskStop":
+    case "Await":
     case "Delete":
     case "wait":
     case "lsp": {
       return {
         renderCall(raw, theme) {
-          return new Text(title(name, callSubject(name, argumentsOf(raw), cwd), theme), 0, 0);
+          const args = argumentsOf(raw);
+          const wait =
+            typeof args.block_until_ms === "number" ? ` (wait ${args.block_until_ms} ms)` : "";
+          return new Text(
+            title(name, callSubject(name, args, cwd), theme) + theme.fg("muted", wait),
+            0,
+            0,
+          );
         },
         renderResult: builtIn(createGrepToolDefinition, cwd).renderResult,
       };

@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 
 import { spawn } from "cross-spawn";
 
-import { type Category, record } from "./settings.ts";
-import type { Confirm, NativeTool, Result, Source, ToolSpec } from "./source.ts";
+import { type Category, record, type Shell } from "./settings.ts";
+import type { Confirm, Deliver, NativeTool, Result, Source, ToolSpec, Update } from "./source.ts";
 import { paired } from "./stdio.ts";
 
 export const categories = new Map<string, Category>([
@@ -18,9 +18,17 @@ export const categories = new Map<string, Category>([
   ["Delete", "edit"],
   ["Grep", "grep"],
   ["Glob", "grep"],
+  ["Shell", "shell"],
+  ["Await", "shell"],
 ]);
 
-async function connect(cwd: string, env: NodeJS.ProcessEnv) {
+async function connect(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  permissionMode: string,
+  shell?: Shell,
+  deliver?: Deliver,
+) {
   // The launcher resolves its own embedded runtime, including overrides and side-by-side updates.
   const cli = spawn("grok", ["agent-host", "run", "--help"], {
     cwd,
@@ -44,18 +52,38 @@ async function connect(cwd: string, env: NodeJS.ProcessEnv) {
     throw new Error("Grok Build did not report its Node, tool bundle and host addon");
   const prompts = new Map<
     string,
-    { confirm?: Confirm; admitted: boolean; name: string; path?: string }
+    {
+      confirm?: Confirm;
+      admitted: boolean;
+      name: string;
+      path?: string;
+      command?: string;
+      update?: Update;
+      output: string;
+    }
   >();
   const path = fileURLToPath(new URL("../src/grok-worker.mjs", import.meta.url));
   const rpc = await paired(
     runtime.NODE,
-    [path, runtime.BUNDLE, runtime.HOOK_SERVICE_ADDON],
+    [path, runtime.BUNDLE, runtime.HOOK_SERVICE_ADDON, ...(shell ? [shell] : [])],
     cwd,
     env,
     (m) => {
-      if (m.method !== "approval" || !record(m.params)) return;
-      const { call, name, reason, path: target } = m.params;
+      if (!record(m.params)) return;
+      if (m.method === "notice" && typeof m.params.content === "string") {
+        void Promise.resolve(
+          deliver?.({ kind: "task-notification", content: m.params.content }),
+        ).catch((e) => console.error("Grok notification:", e));
+        return;
+      }
+      const { call, name, reason, path: target, command, cwd: workspace } = m.params;
       const request = prompts.get(String(call));
+      if (m.method === "output" && request?.update && typeof m.params.text === "string") {
+        request.output += m.params.text;
+        request.update({ content: [{ type: "text", text: request.output }] });
+        return;
+      }
+      if (m.method !== "approval") return;
       void Promise.resolve()
         .then(() => {
           if (!request) return false;
@@ -63,9 +91,11 @@ async function connect(cwd: string, env: NodeJS.ProcessEnv) {
           if (
             request.admitted &&
             request.name === name &&
+            request.command === command &&
             typeof target === "string" &&
             !!request.path &&
-            relative(request.path, resolve(cwd, target)) === ""
+            typeof workspace === "string" &&
+            relative(resolve(workspace, request.path), resolve(workspace, target)) === ""
           )
             return true;
           return request.confirm?.(String(name), String(reason)) ?? false;
@@ -91,16 +121,32 @@ async function connect(cwd: string, env: NodeJS.ProcessEnv) {
             args.path ??
             args.target_notebook ??
             args.target_directory ??
-            (category === "grep" ? cwd : undefined);
+            args.working_directory ??
+            (category === "grep" || spec.name === "Shell" ? "." : undefined);
           if (context)
             prompts.set(id, {
               name: spec.name,
               admitted: context.approved ?? !context.confirm,
-              ...(typeof target === "string" && { path: resolve(cwd, target) }),
+              output: "",
+              ...(typeof args.command === "string" && { command: args.command }),
+              ...(context.update && { update: context.update }),
+              ...(typeof target === "string" && { path: target }),
               ...(context.confirm && { confirm: context.confirm }),
             });
           try {
-            const result = await rpc.request("tools/call", { id, name: spec.name, args }, signal);
+            const result = await rpc.request(
+              "tools/call",
+              {
+                id,
+                name: spec.name,
+                args,
+                shellEnv: context?.shellEnv,
+                ...(spec.name === "Shell" && {
+                  permissionMode: context?.approved ? "danger-full-access" : permissionMode,
+                }),
+              },
+              signal,
+            );
             if (!record(result) || !Array.isArray(result.content))
               throw new Error(`Grok returned no result for ${spec.name}`);
             return result as unknown as Result;
@@ -117,7 +163,12 @@ async function connect(cwd: string, env: NodeJS.ProcessEnv) {
   }
 }
 
-export function grok(environment = () => process.env): Source {
+export function grok(
+  environment = () => process.env,
+  shell?: Shell,
+  deliver?: Deliver,
+  permissionMode = "danger-full-access",
+): Source {
   const clients = new Map<string, ReturnType<typeof connect>>();
   return {
     async tools(cwd) {
@@ -125,7 +176,7 @@ export function grok(environment = () => process.env): Source {
       if (p && (await p).rpc.disconnected && clients.get(cwd) === p) clients.delete(cwd);
       p = clients.get(cwd);
       if (!p) {
-        p = connect(cwd, environment()).catch((e) => {
+        p = connect(cwd, environment(), permissionMode, shell, deliver).catch((e) => {
           if (clients.get(cwd) === p) clients.delete(cwd);
           throw e;
         });

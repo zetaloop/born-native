@@ -58,7 +58,7 @@ export function presentation(tool, args, result, cwd) {
     if (!result.isError || exitCode !== undefined)
       row.terminal = {
         command: text(args.cmd ?? args.command ?? data.command) || subject,
-        cwd: data.cwd ?? args.workdir ?? cwd,
+        cwd: data.cwd ?? args.workdir ?? args.working_directory ?? cwd,
         ...(exitCode !== undefined && { exitCode }),
         ...(terminalId && { running: true }),
       };
