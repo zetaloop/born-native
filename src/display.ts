@@ -169,7 +169,15 @@ export function callSubject(name: string, args: Record<string, unknown>, cwd: st
       })
       .join(", ");
   return (
-    text(args.cmd ?? args.command ?? args.url ?? args.query ?? args.pattern ?? args.job_id) ||
+    text(
+      args.cmd ??
+        args.command ??
+        args.url ??
+        args.query ??
+        args.pattern ??
+        args.glob_pattern ??
+        args.job_id,
+    ) ||
     (Array.isArray(args.queries) ? args.queries.map(text).join(", ") : "") ||
     pathLabel(args.file_path ?? args.path ?? args.notebook_path ?? args.target_notebook, cwd)
   );

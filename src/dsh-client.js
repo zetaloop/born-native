@@ -55,6 +55,7 @@ window.__ModuleLoader__.load({
           args.text("path") ||
           args.text("query") ||
           args.text("pattern") ||
+          args.text("glob_pattern") ||
           args.text("url") ||
           args.text("description") ||
           "");

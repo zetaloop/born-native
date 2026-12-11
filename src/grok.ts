@@ -6,11 +6,19 @@ import { fileURLToPath } from "node:url";
 
 import { spawn } from "cross-spawn";
 
-import { record } from "./settings.ts";
+import { type Category, record } from "./settings.ts";
 import type { Confirm, NativeTool, Result, Source, ToolSpec } from "./source.ts";
 import { paired } from "./stdio.ts";
 
-export const editors = new Set(["Read", "Write", "StrReplace", "EditNotebook", "Delete"]);
+export const categories = new Map<string, Category>([
+  ["Read", "edit"],
+  ["Write", "edit"],
+  ["StrReplace", "edit"],
+  ["EditNotebook", "edit"],
+  ["Delete", "edit"],
+  ["Grep", "grep"],
+  ["Glob", "grep"],
+]);
 
 async function connect(cwd: string, env: NodeJS.ProcessEnv) {
   // The launcher resolves its own embedded runtime, including overrides and side-by-side updates.
@@ -71,30 +79,37 @@ async function connect(cwd: string, env: NodeJS.ProcessEnv) {
   try {
     const specs = await rpc.request("tools/list", {});
     if (!Array.isArray(specs)) throw new Error("Invalid Grok tool catalog");
-    const tools = (specs as ToolSpec[]).map((spec): NativeTool => ({
-      ...spec,
-      category: "edit",
-      disconnected: () => rpc.disconnected,
-      async call(args, signal, context) {
-        const id = randomUUID();
-        const target = args.path ?? args.target_notebook;
-        if (context)
-          prompts.set(id, {
-            name: spec.name,
-            admitted: context.approved ?? !context.confirm,
-            ...(typeof target === "string" && { path: resolve(cwd, target) }),
-            ...(context.confirm && { confirm: context.confirm }),
-          });
-        try {
-          const result = await rpc.request("tools/call", { id, name: spec.name, args }, signal);
-          if (!record(result) || !Array.isArray(result.content))
-            throw new Error(`Grok returned no result for ${spec.name}`);
-          return result as unknown as Result;
-        } finally {
-          prompts.delete(id);
-        }
-      },
-    }));
+    const tools = (specs as ToolSpec[]).map((spec): NativeTool => {
+      const category = categories.get(spec.name)!;
+      return {
+        ...spec,
+        category,
+        disconnected: () => rpc.disconnected,
+        async call(args, signal, context) {
+          const id = randomUUID();
+          const target =
+            args.path ??
+            args.target_notebook ??
+            args.target_directory ??
+            (category === "grep" ? cwd : undefined);
+          if (context)
+            prompts.set(id, {
+              name: spec.name,
+              admitted: context.approved ?? !context.confirm,
+              ...(typeof target === "string" && { path: resolve(cwd, target) }),
+              ...(context.confirm && { confirm: context.confirm }),
+            });
+          try {
+            const result = await rpc.request("tools/call", { id, name: spec.name, args }, signal);
+            if (!record(result) || !Array.isArray(result.content))
+              throw new Error(`Grok returned no result for ${spec.name}`);
+            return result as unknown as Result;
+          } finally {
+            prompts.delete(id);
+          }
+        },
+      };
+    });
     return { rpc, tools };
   } catch (e) {
     await rpc.close();

@@ -264,7 +264,16 @@ function renderers(name: string, cwd: string, source?: string): ToolRenderers | 
       return {
         ...find,
         renderCall(raw, theme, ctx) {
-          return find.renderCall({ path: ".", ...argumentsOf(raw) }, theme, ctx);
+          const args = argumentsOf(raw);
+          return find.renderCall(
+            {
+              ...args,
+              path: args.path ?? args.target_directory ?? ".",
+              pattern: args.pattern ?? args.glob_pattern,
+            },
+            theme,
+            ctx,
+          );
         },
       };
     }

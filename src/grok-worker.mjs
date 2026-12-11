@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { spawnSync } from "cross-spawn";
@@ -24,7 +24,7 @@ function factories(bundle) {
         source:
           source.slice(0, start) +
           `init_managed_local_feature_flags();
-module.exports={createGrokStitchOptions,createGrokGitExecutor,createContext,createReadTool,createWriteTool,createDeleteTool,createStrReplaceTool,createEditNotebookTool,createGrokFeatures,createHeadlessHooksOverlay,startGrokHostServer,ConversationStateHandle,ConversationStateStructure,toRedactedConversationStateStructure,InMemoryBlobStore,PrivacyMode,MANAGED_LOCAL_FEATURE_FLAGS,FileOperationLockManager,InteractionHandler,buildDescriptionGeneratorProps,toolHookMode,getToolPreToolUse,raisingToolHooks};`,
+module.exports={createGrokStitchOptions,createGrokGitExecutor,createContext,createReadTool,createWriteTool,createDeleteTool,createStrReplaceTool,createEditNotebookTool,createGrepTool,createGlobTool,createGrokFeatures,createHeadlessHooksOverlay,startGrokHostServer,ConversationStateHandle,ConversationStateStructure,toRedactedConversationStateStructure,InMemoryBlobStore,PrivacyMode,MANAGED_LOCAL_FEATURE_FLAGS,FileOperationLockManager,InteractionHandler,buildDescriptionGeneratorProps,toolHookMode,getToolPreToolUse,raisingToolHooks};`,
       };
     },
   });
@@ -115,6 +115,7 @@ await serve(async (send) => {
   );
   const factory = stitch.createAgentHostExec({
     workspacePaths: [cwd],
+    ripgrepPath: dirname(bundle),
     projectDir: join(tmpdir(), `born-native-grok-${id}`),
     wrapResources: ({ provider }) =>
       g.createHeadlessHooksOverlay({
@@ -167,22 +168,22 @@ await serve(async (send) => {
       },
     };
   const options = { promptVersion: version, featureFlags: flags, toolHooks };
+  // Grok's model steps get fresh tools; retaining Grep would cache matches across file changes.
   const tools = [
-    g.createReadTool(resources, format, version, {
-      featureFlags: flags,
-      enableNegativeOffset: flags.enableReadToolNegativeOffset,
-      fileOperationLockManager: locks,
-    }),
-    g.createWriteTool(resources, locks, state, version, undefined, flags),
-    g.createStrReplaceTool(resources, format, locks, state, options),
-    g.createEditNotebookTool(resources, format, locks, state, options),
-    g.createDeleteTool(resources, locks, state, version),
-  ].map((tool) =>
-    toolHooks.kind === "everyTool" && g.getToolPreToolUse(tool) === "none"
-      ? g.raisingToolHooks({ tool, toolHooks })
-      : tool,
-  );
-  const props = g.buildDescriptionGeneratorProps(tools);
+    () =>
+      g.createReadTool(resources, format, version, {
+        featureFlags: flags,
+        enableNegativeOffset: flags.enableReadToolNegativeOffset,
+        fileOperationLockManager: locks,
+      }),
+    () => g.createWriteTool(resources, locks, state, version, undefined, flags),
+    () => g.createStrReplaceTool(resources, format, locks, state, options),
+    () => g.createEditNotebookTool(resources, format, locks, state, options),
+    () => g.createDeleteTool(resources, locks, state, version),
+    () => g.createGrepTool(resources, version, flags),
+    () => g.createGlobTool(resources, version),
+  ].map((create) => ({ create, tool: create() }));
+  const props = g.buildDescriptionGeneratorProps(tools.map((entry) => entry.tool));
   return {
     receive(m) {
       if (m.method !== "decision") return false;
@@ -192,15 +193,20 @@ await serve(async (send) => {
     async request(method, p, signal) {
       if (method === "tools/list")
         return Promise.all(
-          tools.map(async (t) => ({
+          tools.map(async ({ tool: t }) => ({
             name: t.name,
             parameters: t.parameters.jsonSchema,
             description: await t.descriptionGenerator(props),
           })),
         );
-      const t = tools.find((t) => t.name === p.name);
-      if (method !== "tools/call" || !t)
+      const entry = tools.find(({ tool }) => tool.name === p.name);
+      if (method !== "tools/call" || !entry)
         throw new Error(`Unknown Grok tool request: ${method}/${p.name}`);
+      const tool = entry.create();
+      const t =
+        toolHooks.kind === "everyTool" && g.getToolPreToolUse(tool) === "none"
+          ? g.raisingToolHooks({ tool, toolHooks })
+          : tool;
       const [ctx, cancel] = g.createContext().withCancel();
       const abort = () => cancel(signal.reason);
       calls.set(p.id, signal);
@@ -224,7 +230,11 @@ await serve(async (send) => {
             : d?.diffString
               ? { changes: [{ path: d.path, kind: { type: "update" }, diff: d.diffString }] }
               : undefined;
-        return { ...result, ...(details && { details }) };
+        return {
+          ...result,
+          ...(raw.result?.case === "error" && { isError: true }),
+          ...(details && { details }),
+        };
       } finally {
         calls.delete(p.id);
         signal.removeEventListener("abort", abort);
