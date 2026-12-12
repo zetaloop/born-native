@@ -178,12 +178,20 @@ export function codexServer(cwd: string, env: NodeJS.ProcessEnv) {
         },
         async close() {
           if (channels.get(mode) !== channel) return;
-          channels.delete(mode);
-          if (threadId) threads.delete(threadId);
-          if (!channels.size) {
-            server = undefined;
-            await connection.close();
-          } else if (threadId) await rpc.request("thread/unsubscribe", { threadId });
+          try {
+            // The channel owns the shared transport until Codex acknowledges its unsubscribe.
+            if (threadId && channels.size > 1)
+              await rpc.request("thread/unsubscribe", { threadId });
+          } finally {
+            if (threadId) threads.delete(threadId);
+            if (channels.get(mode) === channel) {
+              channels.delete(mode);
+              if (!channels.size) {
+                server = undefined;
+                await connection.close();
+              }
+            }
+          }
         },
       };
     },
