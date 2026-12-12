@@ -14,9 +14,6 @@
   config:
     mode: !!js process.env.DSH_PERMISSION_MODE
     additionalWritableRoots: !!js JSON.parse(process.env.BORN_NATIVE_WRITABLE_ROOTS)
-- id: approval
-  config:
-    policy: ask
 - id: tool-jobs
   config:
     completionDelivery: quiet

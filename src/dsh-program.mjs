@@ -1,13 +1,15 @@
 import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
 
-const { createMcpToolDefinition } = createRequire(process.argv[1])("@deepseek-ai/dsh-mcp-client");
-
 export function programBindings(ctx, agent, params, client) {
-  const registered = new Map(),
-    scope = agent.ctx.get("tools"),
+  const { createMcpToolDefinition } = createRequire(process.argv[1])("@deepseek-ai/dsh-mcp-client");
+  const scope = agent.ctx.get("tools"),
     owned = [];
+  const dispose = () => {
+    for (const remove of owned) remove();
+  };
   try {
+    owned.push(scope.restrict({ allow: [] }));
     for (const t of params.tools) {
       const envelope = createMcpToolDefinition(ctx, {
         ...t,
@@ -54,17 +56,10 @@ export function programBindings(ctx, agent, params, client) {
         },
       };
       owned.push(scope.register(def));
-      registered.set(t.name, def);
     }
   } catch (e) {
-    for (const dispose of owned) dispose();
+    dispose();
     throw e;
   }
-  return {
-    view: (current) => (current === agent ? registered : new Map()),
-    dispose() {
-      registered.clear();
-      for (const dispose of owned) dispose();
-    },
-  };
+  return dispose;
 }

@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
 
@@ -9,6 +10,7 @@ import { programClient } from "./program-worker.mjs";
 
 export const name = "born-native";
 export const inject = ["appReady", "appExit", "agents", "tools", "llm"];
+const host = createRequire(process.argv[1]);
 const modelSelection = { provider: "born-native", model: "external" };
 
 function displayMeta(tool, args, result, display) {
@@ -63,6 +65,7 @@ function displayMeta(tool, args, result, display) {
 }
 
 export function apply(ctx) {
+  const { ToolStep } = host("@deepseek-ai/dsh-tools/pipeline");
   ctx.effect(() => {
     const lifetime = new AbortController();
     const running = new Map();
@@ -171,30 +174,22 @@ export function apply(ctx) {
             const signal = AbortSignal.any([ctl.signal, maintenance, lifetime.signal]);
             signal.throwIfAborted();
             if (method === "tools/describe") {
-              const executor = ctx.tools.selectExecutor(agent);
+              const { renderToolsSdk } = host("@deepseek-ai/dsh-tool-registry-ptc");
               const tools = params.tools.map((t) => ({
                 ...t,
-                output: { schema: t.outputSchema ?? {} },
+                output: t.outputSchema ?? {},
               }));
-              const transport = executor.requirePtcTransport();
-              const sdk = executor.sections.find((s) => s.name === "tools:sdk").text(tools);
+              const transport = ctx.tools.get("run_code", agent);
+              const sdk = renderToolsSdk(tools, ctx.get("ptcRuntime").programFormat);
               return { [transport.name]: `${transport.description}\n\n${sdk}` };
             }
-            const toolSet = params.tools
-              ? programBindings(ctx, agent, params, programs)
-              : await ctx.tools.resolve({
-                  agent,
-                  modelSelection,
-                  signal,
-                });
+            const release = params.tools && programBindings(ctx, agent, params, programs);
             try {
-              const transport = params.program
-                ? ctx.tools.selectExecutor(agent).requirePtcTransport()
-                : undefined;
+              const toolStep = ToolStep.capture(ctx.tools, agent);
               if (method === "tools/list")
-                return (transport ? [transport] : ctx.tools.definitions(agent, toolSet)).flatMap(
+                return toolStep.declarations.flatMap(
                   ({ name, description, parameters, output, isConcurrencySafe }) => {
-                    const category = transport ? "codemode" : categories.get(name);
+                    const category = categories.get(name);
                     return category
                       ? [
                           {
@@ -211,9 +206,7 @@ export function apply(ctx) {
                 );
               const resolve = (name) => {
                 const tool =
-                  transport?.name === name
-                    ? transport
-                    : categories.has(name) && ctx.tools.get(name, agent, toolSet);
+                  categories.has(name) && toolStep.declarations.find((t) => t.name === name);
                 if (!tool) throw new Error(`Unavailable tool: ${name}`);
                 return tool;
               };
@@ -253,7 +246,7 @@ export function apply(ctx) {
                 ctx.agents.withInitiator(agent, () =>
                   ctx.tools.execute({
                     agent,
-                    toolSet,
+                    toolStep,
                     signal,
                     calls: entries.map((p) => ({
                       type: "tool-call",
@@ -329,7 +322,7 @@ export function apply(ctx) {
                     : { kind: "completed" },
                 });
               }
-              toolSet.dispose();
+              release?.();
             }
           }),
         );

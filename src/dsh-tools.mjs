@@ -13,4 +13,5 @@ export const categories = new Map([
   ["job_kill", "shell"],
   ["web_search", "search"],
   ["web_fetch", "search"],
+  ["run_code", "codemode"],
 ]);

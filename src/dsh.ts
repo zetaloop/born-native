@@ -83,7 +83,7 @@ function start(
   });
   let listing: Promise<unknown> | undefined;
   async function list(lookup?: ModelLookup): Promise<NativeTool[]> {
-    listing ??= rpc.request("tools/list", { program }).finally(() => {
+    listing ??= rpc.request("tools/list", {}).finally(() => {
       listing = undefined;
     });
     const schemas = await listing;
@@ -112,7 +112,7 @@ function start(
         async project(args: Record<string, unknown>, value: Json, signal: AbortSignal) {
           const projection = await rpc.request(
             "tools/project",
-            { name: tool.name, arguments: args, value, program },
+            { name: tool.name, arguments: args, value },
             signal,
           );
           if (!record(projection) || !Array.isArray(projection.content))
@@ -139,7 +139,6 @@ function start(
               arguments: args,
               token,
               shellEnv: context?.shellEnv,
-              program,
               ...(context?.program && {
                 tools: programTools(context.program.tools),
               }),
