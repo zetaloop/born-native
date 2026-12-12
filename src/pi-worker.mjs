@@ -70,17 +70,33 @@ function open(send) {
   const programs = programClient(send),
     store = new Map();
   let models;
-  function codeMode(catalog = [], appendEntry, mode) {
-    let code;
+  function codeMode(catalog = [], appendEntry, direct) {
+    let code, prepare;
+    const mode = direct?.length ? "on" : "only";
     createCodemodeExtension({ mode })({
       registerTool: (t) => {
         code = t;
       },
+      on(event, handler) {
+        if (event === "before_agent_start") prepare = handler;
+      },
       getAllTools: () => catalog,
+      getActiveTools: () => [code.name, ...catalog.map((t) => t.name)],
+      getPendingNamespaces: () => [],
       getSettings: () => settings.getSettings(),
       appendEntry,
     });
-    return code;
+    if (!direct) return code;
+    const sections = {};
+    prepare({ systemPromptOptions: { sections } });
+    const { descriptions } = code.prepareLoadout({
+      callable: catalog,
+      declared: catalog.filter((t) => direct.includes(t.name)),
+    });
+    return {
+      ...descriptions,
+      [code.name]: [code.description, sections.codemode].filter(Boolean).join("\n\n"),
+    };
   }
   const code = codeMode();
   tools.set(code.name, { ...code, category: "codemode" });
@@ -137,20 +153,13 @@ function open(send) {
         );
       }
       if (method === "tools/describe") {
-        const all = params.tools,
-          byName = new Map(all.map((t) => [t.name, t])),
-          direct = new Set(params.direct);
-        const tool = codeMode(all, undefined, direct.size ? "on" : "only");
-        const loadout = {
-          declared: all.filter((t) => direct.has(t.name)),
-          callable: all,
-          registered: all,
-          getExposure: (name) =>
-            byName.get(name)?.exposure ?? (direct.has(name) ? "direct" : "codemode"),
-          getNamespace: (name) => byName.get(name)?.namespace,
-          getPromptGuidelines: (name) => byName.get(name)?.promptGuidelines ?? [],
-        };
-        return tool.prepareLoadout(loadout).descriptions;
+        const { tools, direct } = params;
+        const catalog = tools.map((t) => ({
+          ...t,
+          exposure:
+            t.exposure ?? (!direct.length || direct.includes(t.name) ? "direct" : "codemode"),
+        }));
+        return codeMode(catalog, undefined, direct);
       }
       if (method !== "tools/call") throw new Error(`Unknown method: ${method}`);
       let tool = tools.get(params.name);
