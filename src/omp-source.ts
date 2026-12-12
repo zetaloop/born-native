@@ -28,10 +28,6 @@ async function start(cwd: string, env: NodeJS.ProcessEnv, deliver: Deliver | und
       const p = m.params;
       if (!record(p)) return;
       programs.receive(m, rpc);
-      if (m.method === "program/end") {
-        programs.scopes.delete(String(p.token));
-        return;
-      }
       if (
         m.method === "notice" &&
         typeof p.kind === "string" &&

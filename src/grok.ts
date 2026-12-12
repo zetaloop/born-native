@@ -6,8 +6,18 @@ import { fileURLToPath } from "node:url";
 
 import { spawn } from "cross-spawn";
 
+import { ProgramCalls } from "./program.ts";
 import { type Category, record, type Shell } from "./settings.ts";
-import type { Confirm, Deliver, NativeTool, Result, Source, ToolSpec, Update } from "./source.ts";
+import type {
+  Confirm,
+  Content,
+  Deliver,
+  NativeTool,
+  Result,
+  Source,
+  ToolSpec,
+  Update,
+} from "./source.ts";
 import { paired } from "./stdio.ts";
 
 export const categories = new Map<string, Category>([
@@ -22,6 +32,7 @@ export const categories = new Map<string, Category>([
   ["Await", "shell"],
   ["WebSearch", "search"],
   ["WebFetch", "search"],
+  ["Execute", "codemode"],
 ]);
 
 async function connect(
@@ -65,6 +76,7 @@ async function connect(
     }
   >();
   const path = fileURLToPath(new URL("../src/grok-worker.mjs", import.meta.url));
+  const programs = new ProgramCalls();
   const rpc = await paired(
     runtime.NODE,
     [path, runtime.BUNDLE, runtime.HOOK_SERVICE_ADDON, ...(shell ? [shell] : [])],
@@ -72,6 +84,7 @@ async function connect(
     env,
     (m) => {
       if (!record(m.params)) return;
+      programs.receive(m, rpc);
       if (m.method === "notice" && typeof m.params.content === "string") {
         void Promise.resolve(
           deliver?.({ kind: "task-notification", content: m.params.content }),
@@ -108,57 +121,99 @@ async function connect(
         });
     },
   );
+  void rpc.closed.then(() => programs.close());
   try {
-    const specs = await rpc.request("tools/list", {});
-    if (!Array.isArray(specs)) throw new Error("Invalid Grok tool catalog");
-    const tools = (specs as ToolSpec[]).map((spec): NativeTool => {
-      const category = categories.get(spec.name)!;
-      return {
-        ...spec,
-        category,
-        disconnected: () => rpc.disconnected,
-        async call(args, signal, context) {
-          const id = randomUUID();
-          const target =
-            args.path ??
-            args.target_notebook ??
-            args.target_directory ??
-            args.working_directory ??
-            (category === "grep" || spec.name === "Shell" ? "." : undefined);
-          if (context)
-            prompts.set(id, {
-              name: spec.name,
-              admitted: context.approved ?? !context.confirm,
-              output: "",
-              ...(typeof args.command === "string" && { command: args.command }),
-              ...(context.update && { update: context.update }),
-              ...(typeof target === "string" && { path: target }),
-              ...(context.confirm && { confirm: context.confirm }),
-            });
-          try {
-            const result = await rpc.request(
-              "tools/call",
-              {
-                id,
+    async function list(method: string) {
+      const specs = await rpc.request(method, {});
+      if (!Array.isArray(specs)) throw new Error("Invalid Grok tool catalog");
+      return (specs as ToolSpec[]).map((spec): NativeTool => {
+        const category = categories.get(spec.name)!;
+        return {
+          ...spec,
+          category,
+          ...(category === "codemode" && {
+            bindings: "snapshot" as const,
+            description: `${spec.description}\n\nUse host.mcp.listTools("tools") and host.mcp.call("tools", name, args) for the calling session's tools.`,
+          }),
+          disconnected: () => rpc.disconnected,
+          async call(args, signal, context) {
+            const id = randomUUID();
+            const program = context?.program;
+            if (category === "codemode" && !program)
+              throw new Error("Grok Execute needs this host's program bindings");
+            const files: Content[] = [];
+            if (program) programs.scopes.set(id, { program, signal, files, mcp: true });
+            let background = false;
+            const target =
+              args.path ??
+              args.target_notebook ??
+              args.target_directory ??
+              args.working_directory ??
+              (category === "grep" || spec.name === "Shell" ? "." : undefined);
+            if (context)
+              prompts.set(id, {
                 name: spec.name,
-                args,
-                shellEnv: context?.shellEnv,
-                ...(spec.name === "Shell" && {
-                  permissionMode: context?.approved ? "danger-full-access" : permissionMode,
-                }),
-              },
-              signal,
-            );
-            if (!record(result) || !Array.isArray(result.content))
-              throw new Error(`Grok returned no result for ${spec.name}`);
-            return result as unknown as Result;
-          } finally {
-            prompts.delete(id);
-          }
-        },
-      };
-    });
-    return { rpc, tools };
+                admitted: context.approved ?? !context.confirm,
+                output: "",
+                ...(typeof args.command === "string" && { command: args.command }),
+                ...(context.update && { update: context.update }),
+                ...(typeof target === "string" && { path: target }),
+                ...(context.confirm && { confirm: context.confirm }),
+              });
+            try {
+              const result = await rpc.request(
+                "tools/call",
+                {
+                  id,
+                  name: spec.name,
+                  args,
+                  shellEnv: context?.shellEnv,
+                  ...(program && {
+                    bindings: program.tools.map(({ name, description, parameters }) => ({
+                      name: `tools-${name}`,
+                      clientKey: "tools",
+                      providerIdentifier: "tools",
+                      toolName: name,
+                      description,
+                      inputSchema: parameters,
+                    })),
+                    model: (await context.model?.())?.id,
+                    approved: context.approved ?? !context.confirm,
+                  }),
+                  ...((spec.name === "Shell" || program) && {
+                    permissionMode: context?.approved ? "danger-full-access" : permissionMode,
+                  }),
+                },
+                signal,
+              );
+              if (!record(result) || !Array.isArray(result.content))
+                throw new Error(`Grok returned no result for ${spec.name}`);
+              if (program) {
+                background = record(result.details) && result.details.kind === "background";
+                const scope = programs.scopes.get(id);
+                if (background && scope) scope.signal = undefined;
+                if (files.length) result.content.push(...files);
+              }
+              return result as unknown as Result;
+            } finally {
+              if (!background) programs.scopes.delete(id);
+              prompts.delete(id);
+            }
+          },
+        };
+      });
+    }
+    const tools = await list("tools/list");
+    let program: Promise<NativeTool[]> | undefined;
+    return {
+      rpc,
+      tools,
+      program: () =>
+        (program ??= list("program/list").catch((error) => {
+          program = undefined;
+          throw error;
+        })),
+    };
   } catch (e) {
     await rpc.close();
     throw e;
@@ -173,7 +228,8 @@ export function grok(
 ): Source {
   const clients = new Map<string, ReturnType<typeof connect>>();
   return {
-    async tools(cwd) {
+    channel: (category) => (category === "codemode" ? "program" : "tools"),
+    async tools(cwd, choices) {
       let p = clients.get(cwd);
       if (p && (await p).rpc.disconnected && clients.get(cwd) === p) clients.delete(cwd);
       p = clients.get(cwd);
@@ -184,7 +240,8 @@ export function grok(
         });
         clients.set(cwd, p);
       }
-      return (await p).tools;
+      const client = await p;
+      return choices.some((c) => c.category === "codemode") ? client.program() : client.tools;
     },
     async close() {
       await Promise.all([...clients.values()].map(async (p) => (await p).rpc.close()));

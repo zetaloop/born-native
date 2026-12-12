@@ -3,10 +3,12 @@ import { fileURLToPath } from "node:url";
 import { hookBundle } from "./grok-runtime.mjs";
 import { listen } from "./worker.mjs";
 
-// The CLI owns sign-in and refresh. Only the two managed tool services use the private pipe.
-export function attach(search, fetch, createContext) {
+// The CLI selects the script sandbox and owns account sign-in and refresh.
+export function attach(runtime, signedIn, search, fetch, createContext) {
   return listen(() => ({
     async request(method, params, signal) {
+      if (method === "runtime") return runtime;
+      if (!signedIn()) throw new Error("Sign in with grok login");
       const [ctx, cancel] = createContext().withCancel();
       const abort = () => cancel(signal.reason);
       signal.addEventListener("abort", abort, { once: true });
@@ -26,12 +28,18 @@ export function attach(search, fetch, createContext) {
 hookBundle(
   process.argv[1],
   (source, start) => `${source}{
+  let runtime = null;
+  const execute = createGrokExecuteService;
+  createGrokExecuteService = (options) => {
+    runtime = { runtime: options.runtime, cacheParent: options.cacheParent, workflows: !!options.workflows };
+    return execute(options);
+  };
   const create = createAgentHostBackendClients;
-  createAgentHostBackendClients = async (...args) => {
-    const clients = await create(...args);
+  createAgentHostBackendClients = async (network, ...args) => {
+    const clients = await create(network, ...args);
     const api = clients.managedAgentToolsClient;
-    if (!api) throw new Error("Grok account tools are unavailable");
     require(${JSON.stringify(fileURLToPath(import.meta.url))}).attach(
+      runtime, () => network.credentialManager.hasAuthentication,
       createManagedLocalWebSearchService(api, {}), createManagedLocalWebFetchService(api), createContext
     );
     return clients;

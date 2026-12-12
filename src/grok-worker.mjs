@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 
 import { spawnSync } from "cross-spawn";
 
+import { grokProgram } from "./grok-program.mjs";
 import { hookBundle } from "./grok-runtime.mjs";
 import { serve } from "./worker.mjs";
 
@@ -14,8 +15,11 @@ function factories(bundle) {
   hookBundle(
     bundle,
     (source) => `${source}init_managed_local_feature_flags();
+// Execute uses Grok's workflow runtime, but the calling host owns agent delegation.
+agentShape = agentShape.bind(null, undefined);
 module.exports={createGrokStitchOptions,createGrokGitExecutor,createContext,createReadTool,createWriteTool,createDeleteTool,createStrReplaceTool,createEditNotebookTool,createGrepTool,createGlobTool,createShellTool,createAwaitTool,createGrokFeatures,createHeadlessHooksOverlay,startGrokHostServer,HeadlessBackgroundWorkRegistry,toProtoBackgroundTaskCompletion,renderBackgroundCompletionsNotification,conversationIdKey,turnIdKey,ConversationStateHandle,ConversationStateStructure,toRedactedConversationStateStructure,InMemoryBlobStore,PrivacyMode,MANAGED_LOCAL_FEATURE_FLAGS,FileOperationLockManager,InteractionHandler,buildDescriptionGeneratorProps,toolHookMode,getToolPreToolUse,raisingToolHooks,
   createWebSearchTool,createWebFetchTool,createSmartModeWebFetchReviewGate,Responses,loadPackagedPermissionRules,CustomToolCallError,ToolErrorClassification,
+  createGrokExecuteService,createExecuteTool,SessionWorkspaceRegistry,createNoopHeadlessMcpLease,HeapGuard,ExecuteOutcome,LEGACY_LOCAL_WAKEUP_CONVERSATION_ID,requestModelNameKey,McpToolNotFoundError,
   setPowerShellEnv(getEnv) {
     const render = wrapperCommandAndDump;
     wrapperCommandAndDump = (...args) => powerShellEnvAssignments(getEnv()) + render(...args);
@@ -25,18 +29,17 @@ module.exports={createGrokStitchOptions,createGrokGitExecutor,createContext,crea
   return createRequire(import.meta.url)(bundle);
 }
 
-async function account(cwd) {
+async function agentHost(cwd) {
   const { paired } = await import("../dist/stdio.js");
-  const entry = new URL("./grok-web.mjs", import.meta.url);
+  const entry = new URL("./grok-host.mjs", import.meta.url);
   const env = { ...process.env, GROK_AGENT_HOST_NODE_ARGS: `--import=${entry}` };
   return paired("grok", ["agent", "--no-leader", "stdio"], cwd, env, undefined, async (request) => {
     const { authMethods } = await request("initialize", {
       protocolVersion: 1,
       clientCapabilities: {},
     });
-    if (!authMethods.some((auth) => auth.id === "cached_token"))
-      throw new Error("Sign in with grok login");
-    await request("authenticate", { methodId: "cached_token", _meta: { headless: true } });
+    if (authMethods.some((auth) => auth.id === "cached_token"))
+      await request("authenticate", { methodId: "cached_token", _meta: { headless: true } });
     // Authentication alone doesn't start agent-host. Listing the workspace starts it without creating a chat.
     await request("session/list", { cwd });
   });
@@ -63,6 +66,7 @@ await serve(async (send) => {
   const hookService = features.hooks.serve(host, { userHome: home, log });
   const jobs = new g.HeadlessBackgroundWorkRegistry();
   const scope = new AsyncLocalStorage();
+  const program = grokProgram(g, scope, send, id, cwd);
   // PowerShell restores its environment from the previous command after process startup.
   const shellEnv = () => scope.getStore()?.shellEnv ?? {};
   g.setPowerShellEnv(shellEnv);
@@ -88,6 +92,10 @@ await serve(async (send) => {
       if (awaiting.has(notice.id)) held.push(notice.id);
       else pending.push(notice);
     }
+    for (const notice of jobs.pull(g.LEGACY_LOCAL_WAKEUP_CONVERSATION_ID)) {
+      send({ method: "program/end", params: { token: notice.payload.toolCallId } });
+      pending.push(notice);
+    }
     jobs.nack(held, { requeue: true });
     jobs.ack(pending.map((n) => n.id));
     if (pending.length)
@@ -110,21 +118,21 @@ await serve(async (send) => {
   });
   const calls = new Map(),
     decisions = new Map();
-  let web, rules;
-  async function online(ctx, method, args) {
+  let agent, rules;
+  async function requestHost(method, args, signal) {
     try {
-      const previous = web;
-      if (previous && (await previous).disconnected && web === previous) {
+      const previous = agent;
+      if (previous && (await previous).disconnected && agent === previous) {
         void (await previous).close();
-        web = undefined;
+        agent = undefined;
       }
-      web ??= account(cwd).catch((error) => {
-        web = undefined;
+      agent ??= agentHost(cwd).catch((error) => {
+        agent = undefined;
         throw error;
       });
-      return await (await web).request(method, args, ctx.signal);
+      return await (await agent).request(method, args, signal);
     } catch (error) {
-      ctx.signal.throwIfAborted();
+      signal.throwIfAborted();
       throw new g.CustomToolCallError(g.ToolErrorClassification.PROVIDER_ERROR, {
         clientVisibleErrorMessage: error.message,
         modelVisibleErrorMessage: error.message,
@@ -133,6 +141,8 @@ await serve(async (send) => {
     }
   }
   async function ask(op) {
+    const cell = scope.getStore();
+    if (cell?.name === "Execute" && cell.approved) return { approved: true };
     const signal = calls.get(op.toolCallId);
     if (!signal || signal.aborted) return { approved: false };
     const key = randomUUID(),
@@ -174,9 +184,11 @@ await serve(async (send) => {
       env: process.env,
       toolResultHost: host,
       mediaHost: host,
+      sessionWorkspaces: program.workspaces,
+      sessionAccessors: program.sessions,
       permissions: {
         mode: "provider",
-        provider: { requestApproval: ask, requestReadApproval: ask },
+        provider: { requestApproval: ask, requestReadApproval: ask, requestToolApproval: ask },
         permissions: {
           getPermissions: async () => ({
             allow: [],
@@ -226,6 +238,7 @@ await serve(async (send) => {
   const resources = factory.createResources({
     sessionId: id,
     rootSessionId: id,
+    mcpLease: program.lease,
     backgroundWorkRegistry: jobs,
     gitExecutor: g.createGrokGitExecutor(),
   });
@@ -338,17 +351,21 @@ await serve(async (send) => {
     () => g.createGlobTool(resources, version),
     () =>
       g.createWebSearchTool(
-        (ctx, args) => online(ctx, "WebSearch", args),
+        (ctx, args) => requestHost("WebSearch", args, ctx.signal),
         "cursor-0226",
         webOptions,
       ),
     () =>
-      g.createWebFetchTool((ctx, url) => online(ctx, "WebFetch", { url }), "cursor-0226", {
-        ...webOptions,
-        stripCredentialedUrls: flags.stripCredentialedUrls,
-        keepSpilledMarkdown: flags.webFetchSpilledMarkdownTrimDisabled,
-        createReviewGate: g.createSmartModeWebFetchReviewGate({ smartModeClassifierMode: true }),
-      }),
+      g.createWebFetchTool(
+        (ctx, url) => requestHost("WebFetch", { url }, ctx.signal),
+        "cursor-0226",
+        {
+          ...webOptions,
+          stripCredentialedUrls: flags.stripCredentialedUrls,
+          keepSpilledMarkdown: flags.webFetchSpilledMarkdownTrimDisabled,
+          createReviewGate: g.createSmartModeWebFetchReviewGate({ smartModeClassifierMode: true }),
+        },
+      ),
     () =>
       g.createShellTool(
         resources,
@@ -377,11 +394,19 @@ await serve(async (send) => {
   const props = g.buildDescriptionGeneratorProps(tools.map((entry) => entry.tool));
   return {
     receive(m) {
+      if (m.method === "nested/result") {
+        program.client.result(m);
+        return true;
+      }
       if (m.method !== "decision") return false;
       decisions.get(m.id)?.resolve(m.params.approved === true);
       return true;
     },
     async request(method, p, signal) {
+      if (method === "program/list") {
+        const runtime = await requestHost("runtime", {}, signal);
+        return program.list(runtime, props);
+      }
       if (method === "tools/list")
         return Promise.all(
           tools.map(async ({ tool: t }) => ({
@@ -390,81 +415,19 @@ await serve(async (send) => {
             description: await t.descriptionGenerator(props),
           })),
         );
-      const entry = tools.find(({ tool }) => tool.name === p.name);
-      if (method !== "tools/call" || !entry)
+      if (method !== "tools/call")
         throw new Error(`Unknown Grok tool request: ${method}/${p.name}`);
-      const tool = entry.create();
-      const t =
-        toolHooks.kind === "everyTool" && g.getToolPreToolUse(tool) === "none"
-          ? g.raisingToolHooks({ tool, toolHooks })
-          : tool;
-      const [ctx, cancel] = g
-        .createContext()
-        .with(g.conversationIdKey, id)
-        .with(g.turnIdKey, p.id)
-        .withCancel();
-      const abort = () => cancel(signal.reason);
-      calls.set(p.id, signal);
-      if (t.name === "Await" && p.args.task_id) waits.set(p.id, p.args.task_id);
-      signal.addEventListener("abort", abort, { once: true });
-      try {
-        let raw;
-        try {
-          raw = await scope.run(p, () =>
-            t.execute(ctx, interaction, [JSON.stringify(p.args)], {
-              toolCallId: p.id,
-              stateHandler: state,
-              workspacePaths: [cwd],
-            }),
-          );
-        } catch (error) {
-          signal.throwIfAborted();
-          raw = t.serializeError(error).tool.value.result;
-        }
-        const result = await t.render(ctx, raw, { ...props, blobStore: store });
-        const d = raw.result?.case === "success" && raw.result.value;
-        if (t.name === "Await" && d?.awaitResult?.case === "complete" && d.awaitResult.value.taskId)
-          jobs.suppress(id, d.awaitResult.value.taskId);
-        if (t.name === "Shell") {
-          const shell = raw.result;
-          return {
-            ...result,
-            isError: !["success", "backgrounded"].includes(shell?.case),
-            details: {
-              ...(!shell?.value?.shellId &&
-                shell?.case !== "backgrounded" &&
-                shell?.value?.exitCode !== undefined && { exitCode: shell.value.exitCode }),
-              ...(shell?.value?.shellId && {
-                jobId: String(shell.value.shellId),
-                kind: "background",
-              }),
-            },
-          };
-        }
-        const details =
-          d?.diffString?.startsWith("--- /dev/null\n") && t.name === "Write"
-            ? { operation: "create" }
-            : d?.diffString
-              ? { changes: [{ path: d.path, kind: { type: "update" }, diff: d.diffString }] }
-              : undefined;
-        return {
-          ...result,
-          ...((raw.result?.case === "error" || raw.result?.case === "rejected") && {
-            isError: true,
-          }),
-          ...(details && { details }),
-        };
-      } finally {
-        calls.delete(p.id);
-        if (waits.delete(p.id)) notify();
-        signal.removeEventListener("abort", abort);
-        cancel();
-      }
+      if (p.name === "Execute")
+        return program.run(p, resources, signal, (tool) => invoke(tool, p, signal));
+      const entry = tools.find(({ tool }) => tool.name === p.name);
+      if (!entry) throw new Error(`Unknown Grok tool: ${p.name}`);
+      return invoke(entry.create(), p, signal);
     },
     async close() {
       jobs.close();
       jobs.abortAllWork({ kind: "shell" }, { suppressWakeups: true });
-      if (web) await (await web).close();
+      await program.close();
+      if (agent) await (await agent).close();
       await resources.dispose();
       await factory.dispose();
       await hooks.dispose();
@@ -472,4 +435,75 @@ await serve(async (send) => {
       await host.dispose();
     },
   };
+  async function invoke(tool, p, signal) {
+    signal.throwIfAborted();
+    const t =
+      toolHooks.kind === "everyTool" && g.getToolPreToolUse(tool) === "none"
+        ? g.raisingToolHooks({ tool, toolHooks })
+        : tool;
+    const [ctx, cancel] = g
+      .createContext()
+      .with(g.conversationIdKey, id)
+      .with(g.turnIdKey, p.id)
+      .with(g.requestModelNameKey, p.model)
+      .withCancel();
+    const abort = () => cancel(signal.reason);
+    calls.set(p.id, signal);
+    if (t.name === "Await" && p.args.task_id) waits.set(p.id, p.args.task_id);
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      let raw;
+      try {
+        raw = await scope.run(p, () =>
+          t.execute(ctx, interaction, [JSON.stringify(p.args)], {
+            toolCallId: p.id,
+            stateHandler: state,
+            workspacePaths: [cwd],
+          }),
+        );
+      } catch (error) {
+        signal.throwIfAborted();
+        raw = t.serializeError(error).tool.value.result;
+      }
+      const result = await t.render(ctx, raw, { ...props, blobStore: store });
+      const d = raw.result?.case === "success" && raw.result.value;
+      if (t.name === "Execute") return program.result(raw.result, result);
+      if (t.name === "Await" && d?.awaitResult?.case === "complete" && d.awaitResult.value.taskId)
+        jobs.suppress(id, d.awaitResult.value.taskId);
+      if (t.name === "Shell") {
+        const shell = raw.result;
+        return {
+          ...result,
+          isError: !["success", "backgrounded"].includes(shell?.case),
+          details: {
+            ...(!shell?.value?.shellId &&
+              shell?.case !== "backgrounded" &&
+              shell?.value?.exitCode !== undefined && { exitCode: shell.value.exitCode }),
+            ...(shell?.value?.shellId && {
+              jobId: String(shell.value.shellId),
+              kind: "background",
+            }),
+          },
+        };
+      }
+      const details =
+        d?.diffString?.startsWith("--- /dev/null\n") && t.name === "Write"
+          ? { operation: "create" }
+          : d?.diffString
+            ? { changes: [{ path: d.path, kind: { type: "update" }, diff: d.diffString }] }
+            : undefined;
+      return {
+        ...result,
+        ...((raw.result?.case === "error" || raw.result?.case === "rejected") && {
+          isError: true,
+        }),
+        ...(details && { details }),
+      };
+    } finally {
+      calls.delete(p.id);
+      if (waits.delete(p.id)) notify();
+      signal.removeEventListener("abort", abort);
+      cancel();
+    }
+  }
 });

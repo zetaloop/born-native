@@ -100,6 +100,10 @@ export class ProgramCalls {
   receive(message: Record<string, unknown>, rpc: Stdio) {
     if (!record(message.params)) return;
     const { token, name, args } = message.params;
+    if (message.method === "program/end") {
+      this.scopes.delete(String(token));
+      return;
+    }
     if (message.method === "nested/cancel") {
       this.running.get(String(message.id))?.abort();
       return;
