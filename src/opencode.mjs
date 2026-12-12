@@ -63,7 +63,7 @@ export default {
       const slots = new Map(),
         sessions = new Map();
       const refreshed = new WeakMap();
-      const programScopes = yield* requestPrograms(
+      yield* requestPrograms(
         host,
         Effect.fnUntraced(function* (input, context) {
           const { providerID: provider, id } = input.model.ref;
@@ -367,7 +367,7 @@ export default {
             delete event.tools[key];
           }
           sessions.get(event.sessionID)?.turns.set(true);
-          const scope = programScopes.get(event.messages);
+          const scope = yield* currentRequest;
           if (!scope) return;
           const state = session(event.sessionID);
           state.turns.set(true);

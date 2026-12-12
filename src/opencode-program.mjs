@@ -33,8 +33,7 @@ export const currentBinding = Context.Reference("@zetaloop/born-native/Binding",
 // Session hooks expose copied declarations. Pair them with the executor of that exact request.
 export const requestPrograms = (host, discover) =>
   Effect.gen(function* () {
-    const scopes = new WeakMap(),
-      installed = new Map();
+    const installed = new Map();
     yield* host.session.hook("experimental.model.resolve", () =>
       Effect.gen(function* () {
         const context = yield* sessions;
@@ -47,15 +46,11 @@ export const requestPrograms = (host, discover) =>
           const wrap = Effect.fnUntraced(function* (input) {
             const scope = yield* discover(input, context);
             if (!scope) return yield* original(input);
-            scopes.set(input.messages, scope);
-            const prepared = yield* original({
-              ...input,
-              tools: scope.snapshot,
-            });
+            const bind = Effect.provideService(currentRequest, scope);
+            const prepared = yield* bind(original({ ...input, tools: scope.snapshot }));
             return {
               ...prepared,
-              executeTool: (args) =>
-                Effect.provideService(prepared.executeTool(args), currentRequest, scope),
+              executeTool: (args) => bind(prepared.executeTool(args)),
             };
           });
           originals.push([name, original, wrap]);
@@ -70,7 +65,6 @@ export const requestPrograms = (host, discover) =>
             if (request[name] === wrap) request[name] = original;
       }),
     );
-    return scopes;
   });
 function paths(entries, base = "") {
   return entries.flatMap((t) =>
