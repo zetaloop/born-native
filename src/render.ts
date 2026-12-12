@@ -490,8 +490,7 @@ function renderers(name: string, cwd: string, source?: string): ToolRenderers | 
             );
             return new Text(title("web.run", operations.join(", "), theme), 0, 0);
           }
-          const subject =
-            args.url ?? args.query ?? (Array.isArray(args.queries) ? args.queries.join(", ") : "");
+          const subject = callSubject(name, args, ctx.cwd);
           const prompt =
             ctx.expanded && typeof args.prompt === "string" ? `\n${text(args.prompt)}` : "";
           return new Text(title(name, subject, theme) + prompt, 0, 0);

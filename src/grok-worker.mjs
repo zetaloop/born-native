@@ -1,44 +1,45 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { createRequire, registerHooks } from "node:module";
+import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
 
 import { spawnSync } from "cross-spawn";
 
+import { hookBundle } from "./grok-runtime.mjs";
 import { serve } from "./worker.mjs";
 
 function factories(bundle) {
-  const url = pathToFileURL(bundle).href;
-  const hook = registerHooks({
-    load(target, context, next) {
-      if (target !== url) return next(target, context);
-      const source = readFileSync(bundle, "utf8");
-      const start = source.lastIndexOf("void runGrokAgentHostProcess(process.argv.slice(2)");
-      if (start < 0) throw new Error("Unrecognized Grok agent-host entry point");
-      // Use the installed tool factories without starting the daemon that owns chat storage.
-      return {
-        format: "commonjs",
-        shortCircuit: true,
-        source:
-          source.slice(0, start) +
-          `init_managed_local_feature_flags();
+  // Use the installed tool factories without starting the daemon that owns chat storage.
+  hookBundle(
+    bundle,
+    (source) => `${source}init_managed_local_feature_flags();
 module.exports={createGrokStitchOptions,createGrokGitExecutor,createContext,createReadTool,createWriteTool,createDeleteTool,createStrReplaceTool,createEditNotebookTool,createGrepTool,createGlobTool,createShellTool,createAwaitTool,createGrokFeatures,createHeadlessHooksOverlay,startGrokHostServer,HeadlessBackgroundWorkRegistry,toProtoBackgroundTaskCompletion,renderBackgroundCompletionsNotification,conversationIdKey,turnIdKey,ConversationStateHandle,ConversationStateStructure,toRedactedConversationStateStructure,InMemoryBlobStore,PrivacyMode,MANAGED_LOCAL_FEATURE_FLAGS,FileOperationLockManager,InteractionHandler,buildDescriptionGeneratorProps,toolHookMode,getToolPreToolUse,raisingToolHooks,
+  createWebSearchTool,createWebFetchTool,createSmartModeWebFetchReviewGate,Responses,loadPackagedPermissionRules,CustomToolCallError,ToolErrorClassification,
   setPowerShellEnv(getEnv) {
     const render = wrapperCommandAndDump;
     wrapperCommandAndDump = (...args) => powerShellEnvAssignments(getEnv()) + render(...args);
   }
 };`,
-      };
-    },
+  );
+  return createRequire(import.meta.url)(bundle);
+}
+
+async function account(cwd) {
+  const { paired } = await import("../dist/stdio.js");
+  const entry = new URL("./grok-web.mjs", import.meta.url);
+  const env = { ...process.env, GROK_AGENT_HOST_NODE_ARGS: `--import=${entry}` };
+  return paired("grok", ["agent", "--no-leader", "stdio"], cwd, env, undefined, async (request) => {
+    const { authMethods } = await request("initialize", {
+      protocolVersion: 1,
+      clientCapabilities: {},
+    });
+    if (!authMethods.some((auth) => auth.id === "cached_token"))
+      throw new Error("Sign in with grok login");
+    await request("authenticate", { methodId: "cached_token", _meta: { headless: true } });
+    // Authentication alone doesn't start agent-host. Listing the workspace starts it without creating a chat.
+    await request("session/list", { cwd });
   });
-  try {
-    return createRequire(import.meta.url)(bundle);
-  } finally {
-    hook.deregister();
-  }
 }
 
 await serve(async (send) => {
@@ -109,6 +110,28 @@ await serve(async (send) => {
   });
   const calls = new Map(),
     decisions = new Map();
+  let web, rules;
+  async function online(ctx, method, args) {
+    try {
+      const previous = web;
+      if (previous && (await previous).disconnected && web === previous) {
+        void (await previous).close();
+        web = undefined;
+      }
+      web ??= account(cwd).catch((error) => {
+        web = undefined;
+        throw error;
+      });
+      return await (await web).request(method, args, ctx.signal);
+    } catch (error) {
+      ctx.signal.throwIfAborted();
+      throw new g.CustomToolCallError(g.ToolErrorClassification.PROVIDER_ERROR, {
+        clientVisibleErrorMessage: error.message,
+        modelVisibleErrorMessage: error.message,
+        error: error.message,
+      });
+    }
+  }
   async function ask(op) {
     const signal = calls.get(op.toolCallId);
     if (!signal || signal.aborted) return { approved: false };
@@ -223,6 +246,40 @@ await serve(async (send) => {
   const locks = new g.FileOperationLockManager(),
     interaction = new g.InteractionHandler(
       {
+        async query(_ctx, { id, query }) {
+          const search = query.case === "webSearchRequestQuery";
+          if (!search && query.case !== "webFetchRequestQuery")
+            throw new Error(`Unknown Grok interaction: ${query.case}`);
+          const { args } = query.value;
+          const target = search ? args.searchTerm : args.url;
+          const policy = await (rules ??= g.loadPackagedPermissionRules(cwd));
+          const decision = search ? policy?.checkWebSearch(target) : policy?.checkWebFetch(target);
+          const original = scope.getStore().args;
+          let allowed = decision?.decision !== "deny";
+          let reason = decision?.reason;
+          if (
+            allowed &&
+            (target !== (search ? original.search_term : original.url) ||
+              query.value.hookApprovalRequirement ||
+              query.value.smartModeApproval ||
+              decision?.decision === "ask")
+          ) {
+            const reply = await ask({
+              type: search ? "WebSearch" : "WebFetch",
+              toolCallId: args.toolCallId,
+              details: { reason: target },
+            });
+            allowed = reply.approved;
+            reason = reply.reason;
+          }
+          if (search)
+            return allowed
+              ? g.Responses.webSearchApproved(id)
+              : g.Responses.webSearchRejected(id, reason);
+          return allowed
+            ? g.Responses.webFetchApproved(id)
+            : g.Responses.webFetchRejected(id, reason);
+        },
         sendUpdate: async (_ctx, { message }) => {
           if (message.case !== "toolCallDelta") return;
           const { callId, toolCallDelta } = message.value,
@@ -252,6 +309,15 @@ await serve(async (send) => {
       },
     };
   const options = { promptVersion: version, featureFlags: flags, toolHooks };
+  const webOptions = {
+    resourceAccessor: resources,
+    projectFolder: projectDir,
+    osPlatform: process.platform,
+    enableExecuteHookExec: true,
+    get configuredSteps() {
+      return hooks.hooksConfig?.configuredSteps;
+    },
+  };
   const jobOptions = {
     terminalsFolder,
     enableJobCompletionNotifications: flags.disableBackgroundTaskFollowUp === false,
@@ -270,6 +336,19 @@ await serve(async (send) => {
     () => g.createDeleteTool(resources, locks, state, version),
     () => g.createGrepTool(resources, version, flags),
     () => g.createGlobTool(resources, version),
+    () =>
+      g.createWebSearchTool(
+        (ctx, args) => online(ctx, "WebSearch", args),
+        "cursor-0226",
+        webOptions,
+      ),
+    () =>
+      g.createWebFetchTool((ctx, url) => online(ctx, "WebFetch", { url }), "cursor-0226", {
+        ...webOptions,
+        stripCredentialedUrls: flags.stripCredentialedUrls,
+        keepSpilledMarkdown: flags.webFetchSpilledMarkdownTrimDisabled,
+        createReviewGate: g.createSmartModeWebFetchReviewGate({ smartModeClassifierMode: true }),
+      }),
     () =>
       g.createShellTool(
         resources,
@@ -370,7 +449,9 @@ await serve(async (send) => {
               : undefined;
         return {
           ...result,
-          ...(raw.result?.case === "error" && { isError: true }),
+          ...((raw.result?.case === "error" || raw.result?.case === "rejected") && {
+            isError: true,
+          }),
           ...(details && { details }),
         };
       } finally {
@@ -383,6 +464,7 @@ await serve(async (send) => {
     async close() {
       jobs.close();
       jobs.abortAllWork({ kind: "shell" }, { suppressWakeups: true });
+      if (web) await (await web).close();
       await resources.dispose();
       await factory.dispose();
       await hooks.dispose();

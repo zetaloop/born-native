@@ -47,7 +47,7 @@ Use `source/tool:alias` to rename an imported tool, either standalone or alongsi
 | `codex`  | `apply_patch`, `view_image`                                     | `exec_command`, `write_stdin`                        |                                    | `web.run`                 | `exec`, `wait` |
 | `claude` | `Read`, `Write`, `Edit`, `NotebookEdit`                         | `Bash`, `PowerShell`, `TaskStop`, `Monitor`          | `Glob`, `Grep`                     | `WebSearch`, `WebFetch`   |                |
 | `dsh`    | `read`, `read_image`, `write`, `edit`                           | `bash`, `pwsh`, `job_list`, `job_output`, `job_kill` | `glob`, `grep`                     | `web_search`, `web_fetch` | `run_code`     |
-| `grok`   | `Read`, `Write`, `StrReplace`, `EditNotebook`, `Delete`         | `Shell`, `Await`                                     | `Grep`, `Glob`                     |                           |                |
+| `grok`   | `Read`, `Write`, `StrReplace`, `EditNotebook`, `Delete`         | `Shell`, `Await`                                     | `Grep`, `Glob`                     | `WebSearch`, `WebFetch`   |                |
 | `pi`     | `read`, `write`, `edit`                                         | `bash`, `powershell`                                 | `grep`, `find`, `ls`               |                           | `codemode`     |
 | `omp`    | `read`, `write`, `edit`, `ast_edit`, `lsp`, `resolve`, `reject` | `bash`, `wait`                                       | `glob`, `grep`, `ast_grep`, `find` | `web_search`              | `eval`         |
 

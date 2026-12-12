@@ -20,6 +20,8 @@ export const categories = new Map<string, Category>([
   ["Glob", "grep"],
   ["Shell", "shell"],
   ["Await", "shell"],
+  ["WebSearch", "search"],
+  ["WebFetch", "search"],
 ]);
 
 async function connect(

@@ -174,6 +174,7 @@ export function callSubject(name: string, args: Record<string, unknown>, cwd: st
         args.command ??
         args.url ??
         args.query ??
+        args.search_term ??
         args.pattern ??
         args.glob_pattern ??
         args.job_id,

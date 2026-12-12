@@ -13,7 +13,7 @@ export async function serve(open) {
   }
 }
 
-async function listen(open) {
+export async function listen(open) {
   const socket = connect(process.env.BORN_NATIVE_PIPE);
   await once(socket, "connect");
   delete process.env.BORN_NATIVE_PIPE;

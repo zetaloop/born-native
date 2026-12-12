@@ -12,6 +12,7 @@ import { spawn } from "cross-spawn";
 import { record } from "./settings.ts";
 
 type Message = Record<string, unknown>;
+type Initialize = (request: (method: string, params: Message) => Promise<unknown>) => Promise<void>;
 
 export class Stdio {
   readonly child: ChildProcessWithoutNullStreams;
@@ -38,6 +39,7 @@ export class Stdio {
     receive?: (message: Message) => void,
     onClose?: (error: Error) => void,
     peer?: Promise<Socket>,
+    initialize?: Initialize,
   ) {
     this.child = spawn(command, args, {
       ...options,
@@ -104,20 +106,24 @@ export class Stdio {
           ),
         );
     if (peer) {
-      this.child.stdout.resume();
+      if (initialize) listen(this.child.stdout);
+      else this.child.stdout.resume();
       this.connected = Promise.race([
-        peer,
+        Promise.all([peer, initialize?.((method, params) => this.exchange(method, params))]),
         this.closed.then(() => {
           throw this.failure;
         }),
-      ]).then((socket) => {
+      ]).then(([socket]) => {
         this.output = socket;
         socket
           .on("error", fail)
           .once("close", () => fail(new Error(`${command} closed its tool connection`)));
         listen(socket);
       });
-      void this.connected.catch(fail);
+      void this.connected.catch((error) => {
+        fail(error);
+        this.child.stdin.end();
+      });
     } else listen(this.child.stdout);
   }
   send(message: Message) {
@@ -126,6 +132,9 @@ export class Stdio {
   }
   async request(method: string, params: Message, signal?: AbortSignal): Promise<unknown> {
     if (this.connected) await this.connected;
+    return this.exchange(method, params, signal);
+  }
+  private async exchange(method: string, params: Message, signal?: AbortSignal): Promise<unknown> {
     signal?.throwIfAborted();
     if (this.failure) return Promise.reject(this.failure);
     const id = ++this.id,
@@ -160,6 +169,7 @@ export async function paired(
   cwd: string,
   env: NodeJS.ProcessEnv,
   receive?: (message: Message) => void,
+  initialize?: Initialize,
 ) {
   const name = `born-native-${randomUUID()}`;
   const path = process.platform === "win32" ? `\\\\.\\pipe\\${name}` : join(tmpdir(), name);
@@ -177,6 +187,7 @@ export async function paired(
     receive,
     undefined,
     peer.promise,
+    initialize,
   );
   void rpc.closed.then(() => {
     if (server.listening) server.close();
