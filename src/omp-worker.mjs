@@ -6,6 +6,7 @@ import { classifyModel } from "@oh-my-pi/pi-catalog/identity";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import { cfgToolsApproval } from "@oh-my-pi/pi-coding-agent/tools/settings";
 import { IpcConnection, PtySession, Shell } from "@oh-my-pi/pi-natives";
+import { postmortem } from "@oh-my-pi/pi-utils";
 
 import { evalBindings } from "./omp-eval.mjs";
 import { programClient } from "./program-worker.mjs";
@@ -308,4 +309,4 @@ async function open(sdk, send) {
   };
 }
 
-export default (api) => serve((send) => open(api.pi, send));
+export default (api) => serve((send) => open(api.pi, send), postmortem.exitProcess);

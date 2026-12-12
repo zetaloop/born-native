@@ -1,4 +1,4 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessByStdio } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type Socket } from "node:net";
@@ -15,7 +15,7 @@ type Message = Record<string, unknown>;
 type Initialize = (request: (method: string, params: Message) => Promise<unknown>) => Promise<void>;
 
 export class Stdio {
-  readonly child: ChildProcessWithoutNullStreams;
+  readonly child: ChildProcessByStdio<Writable, Readable | null, Readable>;
   readonly closed: Promise<void>;
   private id = 0;
   private pending = new Map<number, PromiseWithResolvers<unknown>>();
@@ -41,11 +41,12 @@ export class Stdio {
     peer?: Promise<Socket>,
     initialize?: Initialize,
   ) {
-    this.child = spawn(command, args, {
-      ...options,
-      stdio: "pipe",
-      windowsHide: true,
-    });
+    const opts = { ...options, windowsHide: true };
+    // A worker's descendants can outlive it and keep an inherited stdout pipe open.
+    this.child =
+      peer && !initialize
+        ? spawn(command, args, { ...opts, stdio: ["pipe", "ignore", "pipe"] })
+        : spawn(command, args, opts);
     this.output = this.child.stdin;
     let stderr = "";
     this.child.stderr.setEncoding("utf8").on("data", (text: string) => {
@@ -105,9 +106,8 @@ export class Stdio {
             ),
           ),
         );
+    if (this.child.stdout) listen(this.child.stdout);
     if (peer) {
-      if (initialize) listen(this.child.stdout);
-      else this.child.stdout.resume();
       this.connected = Promise.race([
         Promise.all([peer, initialize?.((method, params) => this.exchange(method, params))]),
         this.closed.then(() => {
@@ -124,7 +124,7 @@ export class Stdio {
         fail(error);
         this.child.stdin.end();
       });
-    } else listen(this.child.stdout);
+    }
   }
   send(message: Message) {
     if (this.failure) throw this.failure;

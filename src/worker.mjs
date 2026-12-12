@@ -2,15 +2,15 @@ import { once } from "node:events";
 import { connect } from "node:net";
 import { createInterface } from "node:readline";
 
-export async function serve(open) {
+export async function serve(open, exit = process.exit) {
   if (!process.env.BORN_NATIVE_PIPE) return;
   try {
     await listen(open);
-    process.exit(0);
   } catch (error) {
     console.error(error);
-    process.exit(1);
+    return exit(1);
   }
+  return exit(0);
 }
 
 export async function listen(open) {
