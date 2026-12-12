@@ -137,11 +137,10 @@ export class Stdio {
     };
     signal?.addEventListener("abort", cancel, { once: true });
     try {
-      const result = await pending.promise;
-      signal?.throwIfAborted();
-      return result;
+      return await pending.promise;
     } finally {
       signal?.removeEventListener("abort", cancel);
+      signal?.throwIfAborted();
     }
   }
   async close() {
