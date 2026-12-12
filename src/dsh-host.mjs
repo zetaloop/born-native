@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -49,26 +48,23 @@ export async function apply(ctx) {
 
 function attach(ctx, service, config) {
   const register = service.register,
-    resolve = service.resolve;
+    setRoot = service.setRoot;
   const categories = new WeakMap(),
-    slots = new Map(),
-    preparing = new WeakMap(),
-    routes = new WeakMap();
+    offers = new WeakMap(),
+    selections = new WeakMap();
+  const attached = new Map();
+  let registrations;
   const agents = new Map();
   const failures = new WeakMap();
   const projections = new WeakMap();
-  const postCall = new AsyncLocalStorage();
-  const controls = new WeakSet(),
-    modes = new WeakMap(),
-    lists = new WeakMap();
 
   // Use the Host's image admission, attachment store and PTC output contract.
   const host = createRequire(process.argv[1]);
   const { createMcpToolDefinition } = host("@deepseek-ai/dsh-mcp-client");
   const { scrubbedParentEnv } = host("@deepseek-ai/dsh-subprocess");
-  const { ToolExecutionPipeline, executeToolBatch } = host("@deepseek-ai/dsh-tools/pipeline");
+  const { ToolExecutionPipeline } = host("@deepseek-ai/dsh-tools/pipeline");
   const { projectToolSchema } = host("@deepseek-ai/dsh-tools");
-  const { appendPluginRecord, pluginRecordOf } = host("@deepseek-ai/dsh-session");
+  const { appendPluginRecord, pluginRecordOf } = host("@deepseek-ai/dsh-session-store");
   const recordType = "plugin:born-native/codemode-store";
   let storeProjection;
   function store(session) {
@@ -94,16 +90,13 @@ function attach(ctx, service, config) {
       write: (delta) => appendPluginRecord(session, recordType, delta),
     };
   }
-  const pipelines = new WeakMap();
   const grammars = new WeakMap();
   const specs = (defs) =>
-    defs
-      .filter((d) => !controls.has(d))
-      .map((d) => ({
-        ...projectToolSchema(d, false),
-        ...(grammars.has(d) && { grammar: grammars.get(d) }),
-        outputSchema: d.output.schema,
-      }));
+    Array.from(defs, (d) => ({
+      ...projectToolSchema(d, false),
+      ...(grammars.has(d) && { grammar: grammars.get(d) }),
+      outputSchema: d.output.schema,
+    }));
   const windows = new WeakMap();
   const jobPolicies = new WeakMap(),
     wakeCounts = new WeakMap(),
@@ -123,7 +116,7 @@ function attach(ctx, service, config) {
   });
   async function deliver(agent, notice) {
     if (!agents.has(agent)) return false;
-    const policy = jobPolicies.get(service.get("job_list", agent)) ?? {};
+    const policy = jobPolicies.get(registrations.get("job_list", agent)) ?? {};
     const raw =
       typeof notice.content === "string"
         ? [{ type: "text", text: notice.content }]
@@ -154,9 +147,11 @@ function attach(ctx, service, config) {
     return true;
   }
   function bindings(exec, mode) {
-    const nested = pipelines.get(service.selectExecutor(exec.agent));
-    if (!nested) throw new Error("This DSH executor does not expose program bindings");
-    const tools = specs(service.definitions(exec.agent, exec.toolSet));
+    const view = selections.get(exec.agent);
+    const tools = specs(view.bindings.values());
+    const nested = new ToolExecutionPipeline(exec.agent.ctx, {
+      get: (name) => (mode === "snapshot" ? view.bindings.get(name) : view.lookup(name)),
+    });
     const session = exec.agent.session;
     let turns = windows.get(session);
     if (!turns) {
@@ -164,14 +159,6 @@ function attach(ctx, service, config) {
       windows.set(session, turns);
     }
     turns.set(true);
-    let toolSet = exec.toolSet;
-    if (mode === "snapshot") {
-      const original = new Map(toolSet.view(exec.agent));
-      toolSet = {
-        view: (scope) => (scope === exec.agent ? original : new Map()),
-      };
-      routes.set(toolSet, routes.get(exec.toolSet));
-    }
     let seq = 0;
     return {
       tools,
@@ -199,7 +186,7 @@ function attach(ctx, service, config) {
           rootCallId: exec.rootCallId,
           parent: exec.token,
           agent: exec.agent,
-          toolSet,
+          toolStep: exec.toolStep,
         });
         const r = await nested.complete(
           prep.exec,
@@ -227,10 +214,8 @@ function attach(ctx, service, config) {
       },
     };
   }
-  function definition(
-    { name, description, parameters, outputSchema, project, category, grammar },
-    cwd,
-  ) {
+  function definition(tool, cwd) {
+    const { name, description, parameters, outputSchema, project, category, grammar } = tool;
     const views = new WeakMap();
     const replacements = new WeakMap();
     const definition = createMcpToolDefinition(ctx, {
@@ -240,8 +225,6 @@ function attach(ctx, service, config) {
       inputSchema: parameters,
       outputSchema,
       async call(args, exec) {
-        const tool = routes.get(exec.toolSet)?.get(name);
-        if (!tool) throw new Error(`Tool ${name} is unavailable for this step`);
         const confirm = async (title, message) =>
           (await ctx.get("approval")?.request({
             agent: exec.agent,
@@ -359,81 +342,48 @@ function attach(ctx, service, config) {
           replacements.delete(exec);
         }
       });
-      if (category === "codemode") controls.add(native);
       if (grammar) grammars.set(native, grammar);
       return native;
     }
-    if (category === "codemode") controls.add(definition);
     if (grammar) grammars.set(definition, grammar);
     return definition;
   }
 
-  // PTC's transport is owned by the executor, not by its registry of program bindings.
-  const setExecutor = service.setExecutor,
-    definitions = service.definitions;
-  function provide(executor) {
+  // The root exposes direct entries. PTC consumes the same selection as program bindings.
+  function provide(root) {
     const owner = this.ctx.fiber.entry?.options?.name;
-    const ptc = owner === "@deepseek-ai/dsh-tool-executor-ptc";
-    if (!ptc && owner !== "@deepseek-ai/dsh-tool-executor-native")
-      return setExecutor.call(this, executor);
-    const nested = executor.pipeline;
-    if (!ptc) {
-      pipelines.set(executor, nested);
-      return setExecutor.call(this, executor);
-    }
-    const root = new ToolExecutionPipeline(this.ctx, {
-      get: (name, scope, step) => {
-        const mode = modes.get(step);
-        if (name === "run_code" && mode?.builtin && !mode.tools.has(name))
-          return executor.requirePtcTransport();
-        return mode?.tools.has(name) ? step.view(scope).get(name) : undefined;
+    if (
+      owner !== "@deepseek-ai/dsh-tool-registry-native" &&
+      owner !== "@deepseek-ai/dsh-tool-registry-ptc"
+    )
+      return setRoot.call(this, root);
+    return setRoot.call(this, {
+      include(source) {
+        registrations = source;
+        return root.include({
+          get(name, scope) {
+            const view = selections.get(scope);
+            return view ? view.lookup(name) : source.get(name, scope);
+          },
+          getAll(scope) {
+            const view = selections.get(scope);
+            return view ? view.list(view.bindings) : source.getAll(scope);
+          },
+        });
+      },
+      get(name, scope) {
+        const view = selections.get(scope);
+        return view ? view.lookup(name, view.direct) : root.get(name, scope);
+      },
+      getAll(scope) {
+        const view = selections.get(scope);
+        return view ? view.list(view.direct) : root.getAll(scope);
       },
     });
-    const adapter = {
-      sections: executor.sections.map((s) => ({
-        ...s,
-        text: (defs) => {
-          const mode = lists.get(defs);
-          if (!mode) return typeof s.text === "function" ? s.text(defs) : s.text;
-          if (s.name === "tools:sdk" && !mode.builtin)
-            return mode.guided || !mode.tools.size ? "" : programCatalog(specs(defs));
-          if (s.name === "tools:ptc-only") {
-            const names = [...mode.tools.keys(), ...(mode.builtin ? ["run_code"] : [])];
-            return names.length
-              ? `Call ${names.map((n) => `\`${n}\``).join(" or ")} directly. Use the other tools from inside a program.`
-              : "";
-          }
-          return typeof s.text === "function" ? s.text(defs) : s.text;
-        },
-      })),
-      describe(defs) {
-        const mode = lists.get(defs);
-        if (!mode) return executor.describe(defs);
-        const schemas = [
-          ...(mode.builtin ? executor.describe(defs).schemas : []),
-          ...[...mode.tools.values()].map((d) => projectToolSchema(d, false)),
-        ];
-        return { schemas, knownNames: schemas.map((d) => d.name) };
-      },
-      execute: (input) =>
-        modes.has(input.toolSet)
-          ? executeToolBatch(input, root, executor.maxParallel)
-          : executor.execute(input),
-    };
-    pipelines.set(adapter, nested);
-    return setExecutor.call(this, adapter);
-  }
-  function list(scope, step) {
-    const defs = definitions.call(this, scope, step);
-    const mode = modes.get(step);
-    if (!mode) return defs;
-    const visible = defs.filter((d) => !controls.has(d));
-    lists.set(visible, mode);
-    return visible;
   }
 
-  function track(tool, options) {
-    const dispose = register.call(this, tool, options);
+  function track(tool) {
+    const dispose = register.call(this, tool);
     if (
       this.ctx.fiber.entry?.options?.name === "@deepseek-ai/dsh-tool-jobs" &&
       tool.name === "job_list"
@@ -443,10 +393,11 @@ function attach(ctx, service, config) {
     if (category) categories.set(tool, category);
     return dispose;
   }
-  async function select(context) {
-    const { agent, modelSelection, signal } = context;
-    if (!Object.hasOwn(config.providers ?? {}, modelSelection.provider))
-      return resolve.call(this, context);
+  async function select(agent, modelSelection, signal) {
+    selections.get(agent)?.removeGuide?.();
+    selections.delete(agent);
+    offers.delete(agent);
+    if (!modelSelection || !Object.hasOwn(config.providers, modelSelection.provider)) return;
     const directory = ctx.get("workingDirectory");
     if (!directory) throw new Error("DSH has no working directory service");
     const cwd = await directory.ensure(agent, signal);
@@ -511,121 +462,119 @@ function attach(ctx, service, config) {
     }
     const { groups, guides } = state.catalog;
     signal.throwIfAborted();
-    const candidates = new Set(),
-      held = new Set();
-    let base;
-    function release() {
-      base?.dispose();
-      for (const tool of held) {
-        const slot = slots.get(tool);
-        if (--slot.steps === 0) {
-          slots.delete(tool);
-          slot.dispose();
-        }
-      }
-      held.clear();
+    const program = service.get("run_code", agent);
+    const original = registrations.getAll(agent);
+    const registered = new Map(original.map((d) => [d.name, categories.get(d)]));
+    const enabled = new Set(registered.keys());
+    if (program) {
+      registered.set(program.name, "codemode");
+      enabled.add(program.name);
     }
-    try {
-      for (const group of groups)
-        for (const t of group.tools) {
-          const name = t.name;
-          if (candidates.has(name) || (t.category === "codemode" && name === "run_code")) continue;
-          candidates.add(name);
-          let tool = this.get(name, agent) ?? this.get(name);
-          if (!tool) {
-            tool = definition(t, cwd);
-            const dispose = ctx.get("tools").register(tool, {
-              when: (step) => preparing.get(step)?.has(name) ?? false,
-            });
-            slots.set(tool, { dispose, steps: 0 });
-          }
-          const slot = slots.get(tool);
-          if (slot) {
-            slot.steps++;
-            held.add(tool);
-          }
+    // Newly named tools enter at the global layer so scoped DSH restrictions apply to them too.
+    const extra = new Map(),
+      candidates = new Map();
+    for (const group of groups)
+      for (const tool of group.tools) {
+        if (registered.has(tool.name) || tool.name === "run_code") continue;
+        const inherited = registrations.get(tool.name);
+        if (inherited) registered.set(tool.name, categories.get(inherited));
+        else {
+          const def = definition(tool, cwd);
+          candidates.set(tool, def);
+          extra.set(tool.name, def);
         }
-      preparing.set(context, candidates);
-      base = await resolve.call(this, context);
-      const admitted = base.view(agent);
-      const registered = new Map(
-        this.definitions(agent)
-          .filter((d) => !slots.has(d))
-          .map((d) => [d.name, categories.get(d)]),
-      );
-      const enabled = new Set([...admitted].filter(([, d]) => !slots.has(d)).map(([name]) => name));
-      const allowed = new Set(admitted.keys());
-      const control = groups.find((g) => g.category === "codemode");
-      const originals =
-        control && this.selectExecutor(agent).describe([...admitted.values()]).schemas;
-      const hasPtc = originals?.some((s) => s.name === "run_code");
-      if (hasPtc) {
-        registered.set("run_code", "codemode");
-        enabled.add("run_code");
       }
-      if (hasPtc || control?.tools.some((t) => t.name === "run_code")) allowed.add("run_code");
-      const plan = loadout(groups, registered, enabled, allowed);
-      const linked = linkedTools(plan.tools);
-      const external = new Map([...linked].map(([name, t]) => [name, definition(t, cwd)]));
-      if (plan.errors.length) ctx.logger.warn(plan.errors.join("; "));
-      const step = {
-        dispose: () => {
-          routes.delete(step);
-          modes.delete(step);
-          release();
-        },
-        view(scope) {
-          const selected = new Map();
-          for (const [name, current] of base.view(scope)) {
-            if (!plan.active.has(name) || current !== admitted.get(name)) continue;
-            selected.set(name, external.get(name) ?? current);
-          }
-          if (scope === agent && external.has("run_code"))
-            selected.set("run_code", external.get("run_code"));
-          return selected;
-        },
-      };
-      routes.set(step, plan.tools);
-      for (const t of linked.values()) {
-        if (!t.describe) continue;
-        const complete = specs([...step.view(agent).values()]);
-        const direct = hasPtc ? [] : complete.map((d) => d.name);
-        let guide = guides.get(t.name);
-        if (
-          !guide ||
-          !isDeepStrictEqual(guide.tools, complete) ||
-          !isDeepStrictEqual(guide.direct, direct)
-        ) {
-          guide = {
-            tools: complete,
-            direct,
-            descriptions: await t.describe(complete, direct),
-          };
-          guides.set(t.name, guide);
-        }
-        const { descriptions } = guide;
-        for (const [n, text] of Object.entries(descriptions))
-          if (external.has(n)) external.get(n).description = text;
+    offers.set(agent, extra);
+    const admitted = new Map(registrations.getAll(agent).map((d) => [d.name, d]));
+    const allowed = new Set(admitted.keys());
+    if (
+      program ||
+      groups.some((g) => g.category === "codemode" && g.tools.some((t) => t.name === "run_code"))
+    )
+      allowed.add("run_code");
+    const plan = loadout(groups, registered, enabled, allowed);
+    if (plan.errors.length) ctx.logger.warn(plan.errors.join("; "));
+    const linked = linkedTools(plan.tools);
+    const direct = new Map(),
+      bound = new Map();
+    for (const name of plan.active) {
+      const tool = linked.get(name);
+      let def = name === "run_code" ? program : admitted.get(name);
+      if (tool) {
+        def = candidates.get(plan.tools.get(name)) ?? definition(tool, cwd);
+        def.description = tool.description;
       }
-      if (control && !control.error && control.tools.every((t) => plan.tools.get(t.name) === t)) {
-        const selected = new Map([...external].filter(([, d]) => controls.has(d)));
-        if (hasPtc && (selected.size || !plan.active.has("run_code")))
-          modes.set(step, {
-            tools: selected,
-            guided: [...selected.keys()].every((name) => plan.tools.get(name).describe),
-            builtin: hasPtc && plan.active.has("run_code") && !selected.has("run_code"),
-          });
-      }
-      return step;
-    } catch (e) {
-      release();
-      throw e;
-    } finally {
-      preparing.delete(context);
+      const control = def === program || tool?.category === "codemode";
+      if (!control) bound.set(name, def);
+      if (!program || control) direct.set(name, def);
     }
+    const view = {
+      direct,
+      bindings: bound,
+      lookup(name, entries = bound) {
+        if (name !== "run_code" && registrations.get(name, agent) !== admitted.get(name)) return;
+        return entries.get(name);
+      },
+      list(entries) {
+        return [...entries.values()].filter((d) => this.lookup(d.name, entries) === d);
+      },
+    };
+    let complete;
+    for (const t of linked.values()) {
+      if (t.category !== "codemode") continue;
+      complete ??= specs(bound.values());
+      if (!t.describe) {
+        if (program) direct.get(t.name).description += `\n\n${programCatalog(complete)}`;
+        continue;
+      }
+      const names = program ? [] : [...bound.keys()];
+      let guide = guides.get(t.name);
+      if (
+        !guide ||
+        !isDeepStrictEqual(guide.tools, complete) ||
+        !isDeepStrictEqual(guide.direct, names)
+      ) {
+        guide = { tools: complete, direct: names, descriptions: await t.describe(complete, names) };
+        guides.set(t.name, guide);
+      }
+      for (const [n, text] of Object.entries(guide.descriptions))
+        if (linked.has(n)) (direct.get(n) ?? bound.get(n)).description = text;
+    }
+    if (program && direct.get(program.name) === program && direct.size > 1) {
+      const prompt = agent.ctx.get("systemPrompt");
+      view.removeGuide = prompt.section({
+        name: "tools:ptc-only",
+        order: prompt.getSectionOrder("PTC_ONLY"),
+        interpolate: false,
+        text: `Call ${[...direct.keys()].map((n) => `\`${n}\``).join(" or ")} directly. Use the other tools from inside a program.`,
+      });
+    }
+    selections.set(agent, view);
+  }
+
+  function watch({ agent }) {
+    const original = agent.preStep;
+    // The loop captures ToolStep before emitting agent/pre-step.
+    async function prepare(...args) {
+      let model;
+      do {
+        model = agent.model.current();
+        await select(agent, model, agent.phase.abort.signal);
+      } while (!isDeepStrictEqual(model, agent.model.current()));
+      return original.apply(agent, args);
+    }
+    agent.preStep = prepare;
+    attached.set(agent, () => {
+      if (agent.preStep === prepare) delete agent.preStep;
+      selections.get(agent)?.removeGuide?.();
+      selections.delete(agent);
+      offers.delete(agent);
+    });
   }
 
   async function close(agent) {
+    attached.get(agent)?.();
+    attached.delete(agent);
     const sessions = agents.get(agent);
     agents.delete(agent);
     if (sessions)
@@ -637,8 +586,7 @@ function attach(ctx, service, config) {
   }
   return ctx.effect(() => {
     function project(exec, value) {
-      const tool = exec.toolSet?.view(exec.agent).get(exec.name);
-      return projections.get(tool)?.(exec, value);
+      return projections.get(exec.definition)?.(exec, value);
     }
     const unwatch = ctx.on(
       "tools/execute",
@@ -655,7 +603,7 @@ function attach(ctx, service, config) {
     const unproject = ctx.on(
       "tools/post-execute",
       async (exec, _result, next) => {
-        const decision = await postCall.run(exec, next);
+        const decision = await next();
         if (decision.kind === "accept" && Object.hasOwn(decision, "value"))
           await project(exec, decision.value);
         return decision;
@@ -663,55 +611,22 @@ function attach(ctx, service, config) {
       { prepend: true },
     );
     const unlisten = ctx.on("agent/disposed", ({ agent }) => close(agent));
-    const prevRegister = Object.getOwnPropertyDescriptor(service, "register");
-    const prevResolve = Object.getOwnPropertyDescriptor(service, "resolve");
-    const prevExecutor = Object.getOwnPropertyDescriptor(service, "setExecutor"),
-      prevDefinitions = Object.getOwnPropertyDescriptor(service, "definitions");
-    const prevGet = Object.getOwnPropertyDescriptor(service, "get"),
-      get = service.get;
-    // First-party post-execute hooks check their definition's identity with an unqualified get().
-    function current(name, scope, step) {
-      const exec = postCall.getStore();
-      return get.call(
-        this,
-        name,
-        scope,
-        step ??
-          (exec && exec.name === name && exec.agent === scope && routes.has(exec.toolSet)
-            ? exec.toolSet
-            : undefined),
-      );
-    }
+    const created = ctx.on("agent/created", watch);
+    const remove = ctx.get("tools").include({
+      get: (name, scope) => offers.get(scope)?.get(name),
+      getAll: (scope) => [...(offers.get(scope)?.values() ?? [])],
+    });
     service.register = track;
-    service.resolve = select;
-    service.setExecutor = provide;
-    service.definitions = list;
-    service.get = current;
+    service.setRoot = provide;
     return async () => {
       unwatch();
       unproject();
+      created();
       unlisten();
-      if (service.setExecutor === provide) {
-        if (prevExecutor) Object.defineProperty(service, "setExecutor", prevExecutor);
-        else delete service.setExecutor;
-      }
-      if (service.definitions === list) {
-        if (prevDefinitions) Object.defineProperty(service, "definitions", prevDefinitions);
-        else delete service.definitions;
-      }
-      if (service.get === current) {
-        if (prevGet) Object.defineProperty(service, "get", prevGet);
-        else delete service.get;
-      }
-      if (service.register === track) {
-        if (prevRegister) Object.defineProperty(service, "register", prevRegister);
-        else delete service.register;
-      }
-      if (service.resolve === select) {
-        if (prevResolve) Object.defineProperty(service, "resolve", prevResolve);
-        else delete service.resolve;
-      }
-      await Promise.all([...agents.keys()].map(close));
+      remove();
+      if (service.register === track) delete service.register;
+      if (service.setRoot === provide) delete service.setRoot;
+      await Promise.all([...attached.keys()].map(close));
     };
   });
 }
