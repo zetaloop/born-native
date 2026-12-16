@@ -2,7 +2,7 @@ import { posix, win32 } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 
 import { commandOutput } from "./codex-output.ts";
-import { record } from "./settings.ts";
+import { record } from "./json.ts";
 
 export function text(value: unknown): string {
   return typeof value === "string" ? stripVTControlCharacters(value) : "";

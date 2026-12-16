@@ -12,8 +12,8 @@ import {
 } from "../dist/codex.code_mode.v1_pb.js";
 import type { CodexHandles } from "./codex-handles.ts";
 import { codeHost, GrpcError } from "./codex-host.ts";
+import { record } from "./json.ts";
 import { programValue } from "./program.ts";
-import { record } from "./settings.ts";
 import type { Content, Program, ProgramTool, Result } from "./source.ts";
 import type { Stdio } from "./stdio.ts";
 

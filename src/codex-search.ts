@@ -2,7 +2,7 @@ import * as http from "node:http";
 import * as https from "node:https";
 import { text } from "node:stream/consumers";
 
-import { record } from "./settings.ts";
+import { record } from "./json.ts";
 import type { Stdio } from "./stdio.ts";
 
 export async function searchRoute(

@@ -2,11 +2,12 @@ import { claude } from "./claude.ts";
 import { codex } from "./codex.ts";
 import { dsh } from "./dsh.ts";
 import { grok } from "./grok.ts";
+import { record } from "./json.ts";
 import { omp } from "./omp-source.ts";
 import { pi } from "./pi-source.ts";
 import { programValue } from "./program.ts";
 import { reconnect } from "./reconnect.ts";
-import { type Category, type Choice, record, type Settings, selections } from "./settings.ts";
+import { type Category, type Choice, type Settings, selections } from "./settings.ts";
 import type {
   ConversationText,
   Deliver,

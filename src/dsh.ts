@@ -2,13 +2,13 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 import { batch } from "./batch.ts";
+import { type Json, record } from "./json.ts";
 import { ProgramCalls, programTools } from "./program.ts";
-import { record, type Settings, shellSelection } from "./settings.ts";
+import { type Settings, shellSelection } from "./settings.ts";
 import type {
   Confirm,
   Content,
   Deliver,
-  Json,
   ModelLookup,
   NativeTool,
   Result,

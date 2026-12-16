@@ -1,8 +1,8 @@
 import { toLlmContent } from "@earendil-works/pi-mcp";
 
-import { type Category, type Choice, record } from "./settings.ts";
+import { type Json, record } from "./json.ts";
+import type { Category, Choice } from "./settings.ts";
 
-export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 export type Content =
   | { type: "text"; text: string }
   | { type: "image"; data: string; mimeType: string }

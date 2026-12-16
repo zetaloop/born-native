@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
+import { record } from "./json.ts";
 import { ProgramCalls, programTools } from "./program.ts";
-import { record, type Settings, shellSelection } from "./settings.ts";
+import { type Settings, shellSelection } from "./settings.ts";
 import type { Content, NativeTool, Result, Source, Update } from "./source.ts";
 import { paired, type Stdio } from "./stdio.ts";
 

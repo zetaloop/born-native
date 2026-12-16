@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { record } from "./settings.ts";
+import { record } from "./json.ts";
 import type { Deliver, ShellEnv, Update } from "./source.ts";
 import { Stdio } from "./stdio.ts";
 

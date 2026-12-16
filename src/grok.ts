@@ -6,8 +6,9 @@ import { fileURLToPath } from "node:url";
 
 import { spawn } from "cross-spawn";
 
+import { record } from "./json.ts";
 import { ProgramCalls } from "./program.ts";
-import { type Category, record, type Shell } from "./settings.ts";
+import type { Category, Shell } from "./settings.ts";
 import type {
   Confirm,
   Content,

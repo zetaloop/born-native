@@ -9,7 +9,7 @@ import type { Readable, Writable } from "node:stream";
 
 import { spawn } from "cross-spawn";
 
-import { record } from "./settings.ts";
+import { record } from "./json.ts";
 
 type Message = Record<string, unknown>;
 type Initialize = (request: (method: string, params: Message) => Promise<unknown>) => Promise<void>;

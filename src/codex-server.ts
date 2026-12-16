@@ -4,7 +4,7 @@ import { text } from "node:stream/consumers";
 import { spawn } from "cross-spawn";
 
 import { localEndpoint } from "./endpoint.ts";
-import { record } from "./settings.ts";
+import { record } from "./json.ts";
 import { Stdio } from "./stdio.ts";
 
 async function bundledModels(cwd: string, env: NodeJS.ProcessEnv) {

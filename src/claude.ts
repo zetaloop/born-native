@@ -3,8 +3,9 @@ import { basename } from "node:path";
 import { spawnSync } from "cross-spawn";
 
 import { discover, execution, type ClaudeReply } from "./claude-session.ts";
+import { record } from "./json.ts";
 import { pdfPages } from "./pdf.ts";
-import { type Category, record, type Settings, type Shell, shellSelection } from "./settings.ts";
+import { type Category, type Settings, type Shell, shellSelection } from "./settings.ts";
 import type { Content, Deliver, ModelLookup, NativeTool, Source } from "./source.ts";
 
 export const categories = new Map<string, Category>([

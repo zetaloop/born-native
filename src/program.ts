@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { once } from "node:events";
 
-import { record } from "./settings.ts";
+import { record } from "./json.ts";
 import { type Content, mcpContent, type Program } from "./source.ts";
 import type { Stdio } from "./stdio.ts";
 

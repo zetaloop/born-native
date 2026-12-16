@@ -2,6 +2,8 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { record } from "./json.ts";
+
 export const categories = ["edit", "shell", "grep", "search", "codemode"] as const;
 export type Category = (typeof categories)[number];
 export type Shell = "bash" | "pwsh" | "zsh";
@@ -56,10 +58,6 @@ export function shellSelection(
 export interface Settings {
   shell?: Shell;
   providers?: Record<string, unknown>;
-}
-
-export function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export async function readSettings(

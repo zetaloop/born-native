@@ -30,7 +30,7 @@ import {
   shellDisplay,
   text,
 } from "./display.ts";
-import { record } from "./settings.ts";
+import { record } from "./json.ts";
 
 type Builtin =
   | typeof createReadToolDefinition

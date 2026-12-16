@@ -17,10 +17,11 @@ import {
   type SelectedTool,
   searchHistory,
 } from "./catalog.ts";
+import { record } from "./json.ts";
 import { loading } from "./loading.ts";
 import { branchStore, ProgramTurns, programCatalog } from "./program.ts";
 import { toolRenderers } from "./render.ts";
-import { type Category, readSettings, record, type Settings } from "./settings.ts";
+import { type Category, readSettings, type Settings } from "./settings.ts";
 import {
   type Deliver,
   inlineResult,

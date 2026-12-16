@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { json } from "node:stream/consumers";
 
-import { record } from "./settings.ts";
+import { record } from "./json.ts";
 
 export async function localEndpoint(
   route: (

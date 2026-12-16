@@ -10,7 +10,8 @@ import type { codexProgram } from "./codex-program.ts";
 import { searchRoute } from "./codex-search.ts";
 import { codexServer } from "./codex-server.ts";
 import type { localEndpoint } from "./endpoint.ts";
-import { record, type Settings } from "./settings.ts";
+import { record } from "./json.ts";
+import type { Settings } from "./settings.ts";
 import type {
   Confirm,
   ConversationText,
