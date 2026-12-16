@@ -1,11 +1,11 @@
-import { commandOutput } from "./codex-output.ts";
 import {
-  backgroundJob,
   callNotes,
   callSubject,
   compactSummary,
   fileChanges,
+  filePath,
   nativeDetails,
+  shellDisplay,
   text,
 } from "./display.ts";
 
@@ -42,15 +42,15 @@ export function presentation(tool, args, result, cwd) {
   const row = { title, summary: subject };
   const summary = compactSummary(name, data, args);
   if (summary) row.summarySuffix = summary;
-  const file = args.file_path ?? args.notebook_path ?? args.target_notebook ?? args.path;
+  const file = filePath(args);
   if (category === "shell") {
     const raw = result.content
       .filter((b) => b.type === "text")
       .map((b) => b.text)
       .join("\n");
-    const status = tool.source === "codex" ? commandOutput(raw) : undefined;
-    const terminalId = status?.sessionId ?? backgroundJob(data);
-    const exitCode = status?.exitCode ?? data.exitCode;
+    const shell = shellDisplay(name, raw, data, cwd);
+    const terminalId = shell.sessionId ?? shell.jobId;
+    const { exitCode } = shell;
     const notes = callNotes(args, cwd, tool.source);
     row.summary = [subject, ...notes, terminalId ? `#${terminalId} running` : ""]
       .filter(Boolean)
@@ -62,7 +62,7 @@ export function presentation(tool, args, result, cwd) {
         ...(exitCode !== undefined && { exitCode }),
         ...(terminalId && { running: true }),
       };
-    if (status) row.outputPrefix = raw.slice(0, raw.length - status.output.length);
+    if (shell.outputPrefix) row.outputPrefix = shell.outputPrefix;
   }
   if (category === "edit") {
     if (file) row.filePath = file;
@@ -83,10 +83,6 @@ export function presentation(tool, args, result, cwd) {
       )
         row.read = { offset: data.startLine, totalLines: data.totalLines };
     }
-  }
-  if (category === "grep" || category === "search") {
-    if (name === "web_run" && args.search_query && typeof data.resultCount === "number")
-      row.summarySuffix = `${data.resultCount} results`;
   }
   return { bornNative: row };
 }

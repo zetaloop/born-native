@@ -7,7 +7,6 @@ import { toolCategories as codex } from "./codex.ts";
 import {
   callNotes,
   callSubject,
-  commandAction,
   compactSummary,
   fileChanges,
   nativeDetails,
@@ -88,25 +87,23 @@ export function toolRenderers({ name, category, source }, cwd) {
     },
     renderResult(result, { expanded, isPartial }, _theme, args = {}) {
       const data = nativeDetails(result);
-      const output = result.content
+      const raw = result.content
         .filter((b) => b.type === "text")
         .map((b) => b.text)
-        .join("\n")
-        .trimEnd();
+        .join("\n");
+      const output = raw.trimEnd();
       const nodes = [];
       const summary = compactSummary(name, data, args);
       if (!result.isError && !isPartial && summary) nodes.push(caption(summary));
       if (category === "shell") {
-        const shell = shellDisplay(name, output, data);
+        const shell = shellDisplay(name, raw, data, cwd);
         if (name === "write_stdin" && data.command)
           nodes.push(jsx("code", { lang: "shell", text: text(data.command) }));
         if (shell.note && (!isPartial || data.job))
           nodes.push(caption(shell.note, result.isError ? "error" : "muted"));
-        const actions =
-          !expanded && shell.exitCode === 0 && Array.isArray(data.actions)
-            ? data.actions.map((a) => commandAction(a, cwd)).filter(Boolean)
-            : [];
-        const body = expanded ? output : actions.length ? actions.join("\n") : shell.output;
+        const body = (
+          expanded ? output : shell.actions.length ? shell.actions.join("\n") : shell.output
+        ).trimEnd();
         if (body)
           nodes.push(
             jsx("ansi", {
@@ -145,8 +142,6 @@ export function toolRenderers({ name, category, source }, cwd) {
       if (result.isError)
         return [...nodes, caption(text(expanded ? output : preview(output)), "error")];
       if (category === "search") {
-        if (name === "web_run" && !expanded && data.resultCount > 1 && args.search_query)
-          return caption(`${data.resultCount} results`);
         return [...nodes, jsx("md", { text: expanded ? output : preview(output) })];
       }
       const body =
