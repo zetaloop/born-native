@@ -4,6 +4,8 @@ import { stripVTControlCharacters } from "node:util";
 import { commandOutput } from "./codex-output.ts";
 import { record } from "./json.ts";
 
+export { commandOutput };
+
 export function text(value: unknown): string {
   return typeof value === "string" ? stripVTControlCharacters(value) : "";
 }

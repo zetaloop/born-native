@@ -26,6 +26,7 @@
   "main": "./dist/dsh-host.mjs",
   "exports": {
     ".": "./dist/dsh-host.mjs",
+    "./display": "./dist/display.js",
     "./server": "./src/opencode.mjs",
     "./client": "./src/dsh-client.js"
   },
