@@ -16,6 +16,7 @@ import {
 import { loading } from "./loading.ts";
 import { evalBindings } from "./omp-eval.mjs";
 import { renderHistory, toolRenderers } from "./omp-render.mjs";
+import { withOrigin } from "./origin.ts";
 import { approval } from "./permissions.ts";
 import { branchStore, ProgramTurns } from "./program.ts";
 import { readSettings } from "./settings.ts";
@@ -86,7 +87,9 @@ function definition(name, tool, cwd, bindings, stage) {
         searchHistory: history,
         userText: () => history().at(-1)?.text,
       });
-      return inlineResult(programmatic.getStore() ? ompResult(result) : result);
+      if (programmatic.getStore()) return inlineResult(ompResult(result));
+      const visible = inlineResult(result);
+      return { ...visible, details: withOrigin(tool, visible.details) };
     },
   };
 }

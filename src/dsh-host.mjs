@@ -11,6 +11,7 @@ import {
   searchHistory,
 } from "./catalog.ts";
 import { presentation } from "./dsh-display.mjs";
+import { withOrigin } from "./origin.ts";
 import { approval } from "./permissions.ts";
 import { applyStore, ProgramTurns, programCatalog } from "./program.ts";
 import { readSettings } from "./settings.ts";
@@ -267,7 +268,8 @@ function attach(ctx, service, config) {
               confirm,
               approved: fullAccess || needsApproval,
             });
-        const meta = presentation(tool, args, result, cwd);
+        const view = presentation(tool, args, result, cwd);
+        const meta = exec.parent ? view : withOrigin(tool, view);
         // DSH programs receive a foreground process value even for a nonzero exit.
         const isError = !!result.isError && !(project && result.structuredContent !== undefined);
         if (isError)

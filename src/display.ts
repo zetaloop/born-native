@@ -5,6 +5,7 @@ import { commandOutput } from "./codex-output.ts";
 import { record } from "./json.ts";
 
 export { commandOutput };
+export { type ToolOrigin, toolOrigin } from "./origin.ts";
 
 export function text(value: unknown): string {
   return typeof value === "string" ? stripVTControlCharacters(value) : "";
@@ -22,6 +23,15 @@ export function pathLabel(value: unknown, cwd: string) {
 
 export function nativeDetails(result: { details?: unknown }) {
   const details = record(result.details) ? result.details : {};
+  // DeepSeek stores the terminal and edit preview alongside the host's own diff rows.
+  const view = details.bornNative;
+  if (record(view))
+    return {
+      ...details,
+      ...view,
+      ...(record(view.terminal) && view.terminal),
+      ...(view.title === "Write" && view.oldText === null && { operation: "create" }),
+    };
   const display = record(details._meta) ? details._meta["born-native/display"] : undefined;
   return record(display) ? display : details;
 }
@@ -45,6 +55,7 @@ export function compactSummary(
   args: Record<string, unknown>,
   formatSize = (n: number) => `${n} B`,
 ) {
+  if (typeof data.summarySuffix === "string") return text(data.summarySuffix);
   if (name === "read" && record(data.displayContent))
     return lineRange(
       data.displayContent.startLine,
@@ -70,8 +81,12 @@ export function compactSummary(
       data.numLines ?? (Array.isArray(data.lines) ? data.lines.length : undefined),
       data.totalLines,
     );
-  if (name === "write" && data.operation === "create" && typeof args.content === "string") {
-    const body = args.content;
+  const body = args.content ?? args.contents;
+  if (
+    (name === "write" || name === "Write") &&
+    data.operation === "create" &&
+    typeof body === "string"
+  ) {
     return `Wrote ${count(body ? body.replace(/\r?\n$/, "").split("\n").length : 0, "line")}`;
   }
   if (data.card === "search" && typeof data.total === "number")
@@ -233,7 +248,9 @@ function backgroundJob(data: Record<string, unknown>) {
   return (
     text(data.backgroundTaskId) ||
     (record(data.async) && data.async.state === "running" ? text(data.async.jobId) : "") ||
-    (data.kind === "background" || data.kind === "promoted" ? text(data.jobId) : "")
+    (data.kind === "background" || data.kind === "promoted" || data.running === true
+      ? text(data.jobId)
+      : "")
   );
 }
 
@@ -243,8 +260,11 @@ export function shellDisplay(
   data: Record<string, unknown>,
   cwd: string,
 ) {
-  const status =
-    name === "exec_command" || name === "write_stdin" ? commandOutput(output) : undefined;
+  const raw =
+    typeof data.outputPrefix === "string" && output.startsWith(`Error: ${data.outputPrefix}`)
+      ? output.slice(7)
+      : output;
+  const status = name === "exec_command" || name === "write_stdin" ? commandOutput(raw) : undefined;
   const sessionId = status?.sessionId;
   const jobId = backgroundJob(data) || undefined;
   const exitCode =

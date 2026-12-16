@@ -61,6 +61,7 @@ export function presentation(tool, args, result, cwd) {
         cwd: data.cwd ?? args.workdir ?? args.working_directory ?? cwd,
         ...(exitCode !== undefined && { exitCode }),
         ...(terminalId && { running: true }),
+        ...(shell.jobId && { jobId: shell.jobId }),
       };
     if (shell.outputPrefix) row.outputPrefix = shell.outputPrefix;
   }

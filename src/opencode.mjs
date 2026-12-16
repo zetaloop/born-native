@@ -19,6 +19,7 @@ import {
   requestPrograms,
   storeKey,
 } from "./opencode-program.mjs";
+import { withOrigin } from "./origin.ts";
 import { ProgramTurns, programCatalog } from "./program.ts";
 import { readSettings } from "./settings.ts";
 
@@ -317,13 +318,14 @@ export default {
                 const result = yield* call.cancel
                   ? Effect.raceFirst(task, Effect.andThen(call.cancel, Effect.interrupt))
                   : task;
+                const metadata = pinned ? result.details : withOrigin(target, result.details);
                 if (result.isError)
                   return yield* new Tool.Error({
                     message: result.content
                       .filter((b) => b.type === "text")
                       .map((b) => b.text)
                       .join("\n"),
-                    metadata: result.details,
+                    metadata,
                   });
                 return {
                   ...(tool.outputSchema && {
@@ -345,9 +347,9 @@ export default {
                           }
                         : b,
                   ),
-                  ...((result.details || writes) && {
+                  ...((metadata || writes) && {
                     metadata: {
-                      ...result.details,
+                      ...metadata,
                       ...(writes && { [storeKey]: writes }),
                     },
                   }),

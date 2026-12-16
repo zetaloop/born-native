@@ -19,6 +19,7 @@ import {
 } from "./catalog.ts";
 import { record } from "./json.ts";
 import { loading } from "./loading.ts";
+import { withOrigin } from "./origin.ts";
 import { branchStore, ProgramTurns, programCatalog } from "./program.ts";
 import { toolRenderers } from "./render.ts";
 import { type Category, readSettings, type Settings } from "./settings.ts";
@@ -254,10 +255,10 @@ function agentSession(pi: ExtensionAPI) {
   return session;
 }
 
-function unregister(session: AgentSession, tools: Set<ToolDefinition>) {
+function unregister(session: AgentSession, tools: Map<ToolDefinition, SelectedTool>) {
   const { extensions, runtime } = session.resourceLoader.getExtensions();
   for (const { tools: registered } of extensions) {
-    for (const tool of tools) {
+    for (const tool of tools.keys()) {
       if (registered.get(tool.name)?.definition === tool) registered.delete(tool.name);
     }
   }
@@ -315,7 +316,7 @@ export function registerSources(
         bindings: ReturnType<typeof programBindings>;
       }
     | undefined;
-  const owned = new Set<ToolDefinition>();
+  const owned = new Map<ToolDefinition, SelectedTool>();
   const guides = new Map<ToolDefinition, () => Promise<Record<string, string>>>();
   let revision = 0;
   let dirty = true;
@@ -348,7 +349,7 @@ export function registerSources(
     clearLoading?.();
     const baseline = new Set(pi.getActiveTools());
     if (owned.size) {
-      for (const tool of owned) {
+      for (const tool of owned.keys()) {
         guides.delete(tool);
         if (session.getToolDefinition(tool.name) === tool) baseline.delete(tool.name);
       }
@@ -402,19 +403,19 @@ export function registerSources(
       }
     }
     for (const [category, group] of Map.groupBy(selected.values(), (tool) => tool.category)) {
-      const pending = new Set<ToolDefinition>();
+      const pending = new Map<ToolDefinition, SelectedTool>();
       try {
         for (const tool of group) {
           const { source } = tool;
           const native = definition(tool, ctx.cwd, source, pi, guides, host.bindings);
-          pending.add(native);
+          pending.set(native, tool);
           pi.registerTool(native);
           if (session.getToolDefinition(tool.name) !== native)
             throw new Error(`${source}/${tool.name} is unavailable in Pi's tool registry`);
         }
-        for (const native of pending) owned.add(native);
+        for (const [native, tool] of pending) owned.set(native, tool);
       } catch (error) {
-        for (const native of pending) guides.delete(native);
+        for (const native of pending.keys()) guides.delete(native);
         unregister(session, pending);
         reject(category, error instanceof Error ? error.message : String(error));
       }
@@ -476,6 +477,12 @@ export function registerSources(
     clearLoading?.();
   };
   pi.on("model_select", invalidate);
+  pi.on("tool_result", (event) => {
+    if (event.parentToolCallId) return;
+    const def = host?.session.getToolDefinition(event.toolName);
+    const tool = def && owned.get(def);
+    if (tool) return { details: withOrigin(tool, event.details) };
+  });
   pi.on("before_agent_start", async (_event, ctx) => {
     if (host && (dirty || needsDiscovery(host.catalog)))
       do {
