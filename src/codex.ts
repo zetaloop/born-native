@@ -10,7 +10,7 @@ import type { codexProgram } from "./codex-program.ts";
 import { searchRoute } from "./codex-search.ts";
 import { codexServer } from "./codex-server.ts";
 import type { localEndpoint } from "./endpoint.ts";
-import { record } from "./json.ts";
+import { jsonText, record } from "./json.ts";
 import type { Settings } from "./settings.ts";
 import type {
   Confirm,
@@ -22,11 +22,13 @@ import type {
   Update,
 } from "./source.ts";
 
+type ToolCall = Record<string, unknown> & { name: string };
+
 interface Invocation {
   unwatch?: () => void;
   complete?: () => void;
   id: string;
-  item?: Record<string, unknown>;
+  item?: ToolCall;
   sent?: boolean;
   result?: Result;
   details?: {
@@ -107,15 +109,12 @@ async function start(
             : [spec],
         )
         .flatMap((spec: Record<string, unknown>) => {
+          const toolName = spec.name;
+          if (typeof toolName !== "string") return [];
+          const namespace = typeof spec.namespace === "string" ? spec.namespace : undefined;
           const qualified =
-            spec.namespace && spec.namespace !== "functions"
-              ? `${spec.namespace}.${spec.name}`
-              : spec.name;
-          if (
-            typeof qualified !== "string" ||
-            !Object.hasOwn(toolCategories, qualified) ||
-            typeof spec.description !== "string"
-          )
+            namespace && namespace !== "functions" ? `${namespace}.${toolName}` : toolName;
+          if (!Object.hasOwn(toolCategories, qualified) || typeof spec.description !== "string")
             return [];
           const name = qualified as keyof typeof toolCategories;
           const control = toolCategories[name] === "codemode";
@@ -176,8 +175,8 @@ async function start(
                     ? { type: "custom_tool_call", name, input: args.input }
                     : {
                         type: "function_call",
-                        name: spec.name,
-                        ...(spec.namespace ? { namespace: spec.namespace } : {}),
+                        name: toolName,
+                        ...(namespace && { namespace }),
                         arguments: JSON.stringify(input),
                       },
                   signal,
@@ -437,7 +436,7 @@ async function start(
     return schedule(entries, signal);
   });
   function enqueue(
-    item: Record<string, unknown>,
+    item: ToolCall,
     signal?: AbortSignal,
     confirm?: Confirm,
     history?: ConversationText[],
@@ -542,8 +541,8 @@ async function start(
         completion?.reject(
           new Error(
             record(params.turn.error)
-              ? String(params.turn.error.message)
-              : `Codex turn ${params.turn.status}`,
+              ? jsonText(params.turn.error.message)
+              : `Codex turn ${jsonText(params.turn.status)}`,
           ),
         );
     } else if (
@@ -598,7 +597,7 @@ async function start(
       ) {
         const ok = await active?.confirm?.(
           "Codex approval",
-          String(params.command ?? active?.item?.input ?? params.reason ?? message.method),
+          jsonText(params.command ?? active?.item?.input ?? params.reason ?? message.method),
         );
         rpc.send({
           id: message.id,
@@ -609,7 +608,7 @@ async function start(
           id: message.id,
           error: {
             code: -32601,
-            message: `Unsupported Codex request: ${message.method}`,
+            message: `Unsupported Codex request: ${jsonText(message.method)}`,
           },
         });
     }

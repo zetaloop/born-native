@@ -277,7 +277,11 @@ function renderers(name: string, cwd: string, source?: string): ToolRenderers | 
           const { command, timeoutMs, notes } = shellCall(args, ctx.cwd, source);
           if (name === "write_stdin")
             return new Text(
-              title("terminal", args.session_id === undefined ? "" : `#${args.session_id}`, theme) +
+              title(
+                "terminal",
+                args.session_id === undefined ? "" : `#${text(args.session_id)}`,
+                theme,
+              ) +
                 theme.fg(
                   "muted",
                   typeof args.chars === "string" && args.chars

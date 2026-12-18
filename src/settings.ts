@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { record } from "./json.ts";
+import { jsonText, record } from "./json.ts";
 
 export const categories = ["edit", "shell", "grep", "search", "codemode"] as const;
 export type Category = (typeof categories)[number];
@@ -76,7 +76,8 @@ export async function readSettings(
   if (!record(value)) throw new Error(`Expected an object in ${path}`);
   const { shell } = value;
   const providers = value[host];
-  if (shell !== undefined && !isShell(shell)) throw new Error(`Unknown shell in ${path}: ${shell}`);
+  if (shell !== undefined && !isShell(shell))
+    throw new Error(`Unknown shell in ${path}: ${jsonText(shell)}`);
   if (providers !== undefined && !record(providers))
     throw new Error(`Expected a provider table for ${host} in ${path}`);
   return { ...(shell && { shell }), ...(providers && { providers }) };

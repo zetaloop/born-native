@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { once } from "node:events";
 
-import { record } from "./json.ts";
+import { jsonText, record } from "./json.ts";
 import { type Content, mcpContent, type Program } from "./source.ts";
 import type { Stdio } from "./stdio.ts";
 
@@ -115,7 +115,7 @@ export class ProgramCalls {
     this.running.set(id, ctl);
     const run = async () => {
       if (!scope || typeof name !== "string" || !scope.program.tools.some((t) => t.name === name))
-        throw new Error(`No program binding for ${name}`);
+        throw new Error(`No program binding for ${jsonText(name)}`);
       const { content, structuredContent, isError, details } = await scope.program.call(
         name,
         args,

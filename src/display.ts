@@ -8,6 +8,7 @@ export { commandOutput };
 export { type ToolOrigin, toolOrigin } from "./origin.ts";
 
 export function text(value: unknown): string {
+  if (typeof value === "number") return String(value);
   return typeof value === "string" ? stripVTControlCharacters(value) : "";
 }
 
@@ -163,9 +164,9 @@ function webOperation(op: string, item: Record<string, unknown>) {
     case "find":
       return `find ${JSON.stringify(text(item.pattern))} in ${target}`;
     case "click":
-      return `click ${target} #${item.id ?? ""}`;
+      return `click ${target} #${text(item.id)}`;
     case "open":
-      return `open ${target}${item.lineno == null ? "" : `:${item.lineno}`}`;
+      return `open ${target}${item.lineno == null ? "" : `:${text(item.lineno)}`}`;
     case "screenshot":
       return `screenshot ${target}${typeof item.pageno === "number" ? ` p.${item.pageno + 1}` : ""}`;
     default:
@@ -179,12 +180,12 @@ export function filePath(args: Record<string, unknown>) {
 
 export function callSubject(name: string, args: Record<string, unknown>, cwd: string) {
   if (name === "TaskStop" || name === "Await") return text(args.task_id);
-  if (name === "wait" && args.cell_id != null) return `#${args.cell_id}`;
+  if (name === "wait" && args.cell_id != null) return `#${text(args.cell_id)}`;
   if (name === "lsp")
     return [text(args.action), pathLabel(args.file, cwd)].filter(Boolean).join(" ");
   if (name === "write_stdin")
     return [
-      `#${args.session_id ?? "…"}`,
+      `#${text(args.session_id) || "…"}`,
       args.chars ? `← ${JSON.stringify(text(args.chars))}` : "wait",
     ].join(" ");
   if (name === "web.run" || name === "web_run")
@@ -276,7 +277,7 @@ export function shellDisplay(
       : typeof job?.status === "string"
         ? [job.status, job.detail].filter(Boolean).join(", ")
         : data.signal
-          ? `Signal ${data.signal}`
+          ? `Signal ${text(data.signal)}`
           : exitCode !== undefined
             ? `Exit ${exitCode}`
             : "";

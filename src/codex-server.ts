@@ -4,7 +4,7 @@ import { text } from "node:stream/consumers";
 import { spawn } from "cross-spawn";
 
 import { localEndpoint } from "./endpoint.ts";
-import { record } from "./json.ts";
+import { jsonText, record } from "./json.ts";
 import { Stdio } from "./stdio.ts";
 
 async function bundledModels(cwd: string, env: NodeJS.ProcessEnv) {
@@ -64,7 +64,7 @@ export function codexServer(cwd: string, env: NodeJS.ProcessEnv) {
             id: m.id,
             error: {
               code: -32601,
-              message: `Unsupported Codex request: ${m.method}`,
+              message: `Unsupported Codex request: ${jsonText(m.method)}`,
             },
           });
       },

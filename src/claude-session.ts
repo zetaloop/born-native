@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { record } from "./json.ts";
+import { jsonText, record } from "./json.ts";
 import type { Deliver, ShellEnv, Update } from "./source.ts";
 import { Stdio } from "./stdio.ts";
 
@@ -163,8 +163,8 @@ function session(
       });
     }
     if (m.type !== "result" || m.user_message_uuid !== active.uuid) return;
-    if (m.is_error) active.done.reject(new Error(String(m.result ?? JSON.stringify(m.errors))));
-    else active.done.resolve(String(m.result));
+    if (m.is_error) active.done.reject(new Error(jsonText(m.result ?? m.errors)));
+    else active.done.resolve(jsonText(m.result));
   }
   let queue = Promise.resolve(),
     closing = false;
