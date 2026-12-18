@@ -34,9 +34,9 @@
     "access": "public"
   },
   "scripts": {
-    "build": "pnpm protocol && tsc -p tsconfig.build.json",
-    "check": "oxfmt --check && oxlint --deny-warnings && pnpm protocol --if-missing && tsc --noEmit",
-    "format": "oxlint --fix --deny-warnings && oxfmt",
+    "build": "pnpm protocol && tsrs -p tsconfig.build.json",
+    "check": "oxfmt --check && pnpm protocol --if-missing && oxlint --type-aware --deny-warnings && tsrs",
+    "format": "oxlint --type-aware --fix --deny-warnings && oxfmt",
     "prepack": "pnpm build",
     "protocol": "node --use-env-proxy scripts/protocol.mjs"
   },
@@ -49,8 +49,7 @@
     "@bufbuild/protoc-gen-es": "^2.17.0",
     "@earendil-works/pi-coding-agent": "^1.10.0",
     "@earendil-works/pi-tui": "^1.10.0",
-    "@types/node": "^26.6.11",
-    "typescript": "^7.0.2"
+    "@types/node": "^26.6.11"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

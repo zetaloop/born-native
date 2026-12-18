@@ -17,7 +17,7 @@ Install the CLI for each source you select: `codex`, `claude`, `dsh`, `grok` (Gr
 
 For DeepSeek Harness, pass the profile you run to `--profile`, such as `desktop` or `web`. In OpenCode, list `@zetaloop/born-native` before other external plugins in `opencode.json` so it sees unmodified built-in tools.
 
-From a source checkout, run `pnpm install` and `pnpm build`; building requires `protoc` and GitHub access. Then link the checkout with `pi install .`, `omp plugin link .`, a `file://` URL in `opencode.json`, or `dsh plugin --profile desktop add <checkout-path>`.
+Building from source requires `protoc`, `tsrs`, and GitHub access. Run `pnpm install` and `pnpm build`, then link the checkout with `pi install .`, `omp plugin link .`, a `file://` URL in `opencode.json`, or `dsh plugin --profile desktop add <checkout-path>`.
 
 ## Configuration
 
