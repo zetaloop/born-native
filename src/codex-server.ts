@@ -83,7 +83,7 @@ export function codexServer(cwd: string, env: NodeJS.ProcessEnv) {
     current = rpc;
     try {
       await rpc.request("initialize", {
-        clientInfo: { name: "born-native", version: "0.3.0" },
+        clientInfo: { name: "born-native", version: "0.3.1" },
         capabilities: { experimentalApi: true },
       });
       rpc.send({ method: "initialized" });
