@@ -339,7 +339,6 @@ export default async function bornNative(omp) {
       await session.setActiveToolPresentation(
         [...plan.active],
         [...mounted].filter((n) => plan.active.has(n) && !owned.has(n)),
-        true,
       );
       const admitted = new Set(session.getEnabledToolNames());
       if (commands && paired) {
@@ -377,7 +376,7 @@ export default async function bornNative(omp) {
       }
     } catch (error) {
       restore(enabled, mounted);
-      await session.setActiveToolPresentation([...enabled], [...mounted], true);
+      await session.setActiveToolPresentation([...enabled], [...mounted]);
       throw error;
     }
     if (plan.errors.length) throw new Error(plan.errors.join("; "));
@@ -409,7 +408,7 @@ export default async function bornNative(omp) {
       const enabled = new Set(session.getEnabledToolNames()),
         mounted = new Set(session.getMountedToolCommandNames());
       restore(enabled, mounted);
-      await session.setActiveToolPresentation([...enabled], [...mounted], true);
+      await session.setActiveToolPresentation([...enabled], [...mounted]);
     }
     const previous = sources;
     sources = requested = undefined;
