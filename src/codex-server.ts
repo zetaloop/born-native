@@ -58,7 +58,7 @@ export function codexServer(cwd: string, env: NodeJS.ProcessEnv) {
           record(m.params) && typeof m.params.threadId === "string"
             ? threads.get(m.params.threadId)
             : undefined;
-        if (thread) void thread.message(m).catch(thread.fail);
+        if (thread) void thread.message(m).catch((error) => thread.fail(error));
         else if (m.id !== undefined)
           rpc.send({
             id: m.id,

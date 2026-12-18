@@ -22,7 +22,7 @@ import {
 import { programClient } from "./program-worker.mjs";
 import { serve } from "./worker.mjs";
 
-function open(send) {
+async function open(send) {
   const cwd = process.cwd(),
     dir = getAgentDir();
   const settings = SettingsManager.create(cwd, dir, { projectTrusted: false });
@@ -70,10 +70,10 @@ function open(send) {
   const programs = programClient(send),
     store = new Map();
   let models;
-  function codeMode(catalog = [], appendEntry, direct) {
+  async function codeMode(catalog = [], appendEntry, direct) {
     let code, prepare;
     const mode = direct?.length ? "on" : "only";
-    createCodemodeExtension({ mode })({
+    await createCodemodeExtension({ mode })({
       registerTool: (t) => {
         code = t;
       },
@@ -88,7 +88,7 @@ function open(send) {
     });
     if (!direct) return code;
     const sections = {};
-    prepare({ systemPromptOptions: { sections } });
+    await prepare({ systemPromptOptions: { sections } });
     const { descriptions } = code.prepareLoadout({
       callable: catalog,
       declared: catalog.filter((t) => direct.includes(t.name)),
@@ -98,7 +98,7 @@ function open(send) {
       [code.name]: [code.description, sections.codemode].filter(Boolean).join("\n\n"),
     };
   }
-  const code = codeMode();
+  const code = await codeMode();
   tools.set(code.name, { ...code, category: "codemode" });
   async function shellTool(shell) {
     if (!shells.has(shell)) {
@@ -169,7 +169,7 @@ function open(send) {
       const ctx = { cwd, model: params.model };
       let writes;
       if (tool.category === "codemode") {
-        tool = codeMode(params.tools, (_type, changes) => {
+        tool = await codeMode(params.tools, (_type, changes) => {
           if (params.store) writes = changes;
           else {
             for (const key of changes.delete) store.delete(key);

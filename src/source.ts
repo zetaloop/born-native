@@ -157,7 +157,7 @@ export interface Source {
     model?: ModelLookup,
     shellEnv?: ShellEnv,
   ): Promise<NativeTool[]>;
-  close?(): Promise<void>;
+  close(): Promise<void>;
 }
 
 export interface ConsumerModel {

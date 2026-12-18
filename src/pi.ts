@@ -58,10 +58,10 @@ function programBindings(session: AgentSession) {
     turns: new ProgramTurns(),
     capture(tools: ExtensionToolContext["tools"], id: string) {
       if (!restore) {
-        const lookup = host._getCallableTools;
+        const lookup = host._getCallableTools.bind(host);
         const own = Object.getOwnPropertyDescriptor(host, "_getCallableTools");
         const selected: typeof lookup = (active) =>
-          (active ? undefined : scope.getStore()) ?? lookup.call(host, active);
+          (active ? undefined : scope.getStore()) ?? lookup(active);
         host._getCallableTools = selected;
         restore = () => {
           if (host._getCallableTools !== selected) return;
@@ -239,7 +239,7 @@ function definition(
 // Pi exposes registration but no inverse. Its SDK session owns the original tool registry.
 function agentSession(pi: ExtensionAPI) {
   let session: AgentSession | undefined;
-  const original = AgentSession.prototype.getAllTools;
+  const original = Reflect.get(AgentSession.prototype, "getAllTools");
   try {
     AgentSession.prototype.getAllTools = new Proxy(original, {
       apply(target, receiver: AgentSession) {
@@ -533,7 +533,7 @@ export function registerSources(
     host = undefined;
     guides.clear();
     clearLoading?.();
-    await Promise.all(Object.values(sources).map((s) => s.close?.()));
+    await Promise.all(Object.values(sources).map((s) => s.close()));
     sources = {};
   });
 }

@@ -75,7 +75,7 @@ export function reconnect(source: Source, shellEnv?: () => ShellEnv): Source {
     },
     async close() {
       closed = true;
-      await source.close?.();
+      await source.close();
     },
   };
 }

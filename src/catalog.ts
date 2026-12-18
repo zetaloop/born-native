@@ -107,7 +107,7 @@ export function linkedTools(selected: ReadonlyMap<string, SelectedTool>) {
       );
     for (const tool of tools) {
       const description = references(tool.description);
-      const describe = tool.describe;
+      const describe = tool.describe?.bind(tool);
       linked.set(tool.name, {
         ...tool,
         description,

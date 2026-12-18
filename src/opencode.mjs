@@ -39,7 +39,7 @@ const categories = new Map(
   }),
 );
 
-const close = (sources) => Promise.all(Object.values(sources).map((s) => s.close?.()));
+const close = (sources) => Promise.all(Object.values(sources).map((s) => s.close()));
 const failed = (error) =>
   new Tool.Error({
     message: error instanceof Error ? error.message : String(error),
