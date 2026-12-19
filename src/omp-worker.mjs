@@ -5,6 +5,7 @@ import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema/wire";
 import { classifyModel } from "@oh-my-pi/pi-catalog/identity";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import { cfgToolsApproval } from "@oh-my-pi/pi-coding-agent/tools/settings";
+import { persistSessionMediaFile } from "@oh-my-pi/pi-coding-agent/utils/media-file";
 import { postmortem } from "@oh-my-pi/pi-utils";
 
 import { evalBindings } from "./omp-eval.mjs";
@@ -154,6 +155,14 @@ async function open(sdk, send) {
     scope.getStore()?.tools?.map((t) => t.name) ?? advertised?.();
   const sourceModel = base.getActiveModel,
     sourceName = base.getActiveModelString;
+  base.keepMediaFile = (path, kind) => {
+    const media = scope.getStore()?.media;
+    if (media)
+      return persistSessionMediaFile(path, kind, {
+        getSessionId: () => media.sessionId,
+        getArtifactsDir: () => media.artifactsDir,
+      });
+  };
   base.getActiveModelString = () => {
     const m = scope.getStore()?.model;
     return m ? (m.provider ? `${m.provider}/${m.id}` : m.id) : sourceName?.();
@@ -194,6 +203,7 @@ async function open(sdk, send) {
       const model = m && {
         ...known,
         ...m,
+        compat: { ...known?.compat, supportsVideoRead: p.media?.supportsVideoRead === true },
         identity: known?.identity ?? classifyModel(m.provider ?? "", m.id, { lenient: true }),
       };
       return scope.run({ ...p, model, signal, list: method === "tools/list" }, async () => {

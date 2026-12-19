@@ -68,6 +68,7 @@ function definition(name, tool, cwd, bindings, stage) {
       customFormat: { syntax: "lark", definition: tool.grammar },
     }),
     async execute(id, args, signal, update, ctx) {
+      const nested = programmatic.getStore() === true;
       const history = () =>
         searchHistory(
           ctx.sessionManager
@@ -78,7 +79,16 @@ function definition(name, tool, cwd, bindings, stage) {
       const result = await tool.call(args, signal, {
         shellEnv: { PI_TOOL_CALL_ID: id },
         display: "rows",
-        structured: programmatic.getStore() === true,
+        structured: nested,
+        ...(!nested &&
+          tool.source === "omp" &&
+          tool.nativeName === "read" && {
+            media: {
+              sessionId: ctx.sessionManager.getSessionId(),
+              artifactsDir: ctx.sessionManager.getArtifactsDir(),
+              supportsVideoRead: ctx.model?.compat?.supportsVideoRead === true,
+            },
+          }),
         ...(stage && { stage: (finish) => stage(id, tool, finish) }),
         ...(tool.category === "codemode" && {
           program: bindings(id, ctx, tool.bindings, tool.source),
@@ -87,7 +97,7 @@ function definition(name, tool, cwd, bindings, stage) {
         searchHistory: history,
         userText: () => history().at(-1)?.text,
       });
-      if (programmatic.getStore()) return inlineResult(ompResult(result));
+      if (nested) return inlineResult(ompResult(result));
       const visible = inlineFiles(result);
       return { ...visible, details: withOrigin(tool, visible.details) };
     },

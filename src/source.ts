@@ -120,6 +120,7 @@ export interface NativeTool extends ToolSpec {
     signal?: AbortSignal,
     context?: {
       model?: ModelLookup;
+      media?: { sessionId: string; artifactsDir: string | null; supportsVideoRead: boolean };
       shellEnv?: ShellEnv;
       display?: "summary" | "rows";
       structured?: boolean;

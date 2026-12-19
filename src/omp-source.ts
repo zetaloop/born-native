@@ -102,6 +102,7 @@ async function start(cwd: string, env: NodeJS.ProcessEnv, deliver: Deliver | und
                 name: t.name,
                 args,
                 shellEnv: context?.shellEnv,
+                media: context?.media,
                 ...(program && { tools: programTools(program.tools) }),
                 model,
                 observe: !!context?.update,
