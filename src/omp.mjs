@@ -20,7 +20,7 @@ import { withOrigin } from "./origin.ts";
 import { approval } from "./permissions.ts";
 import { branchStore, ProgramTurns } from "./program.ts";
 import { readSettings } from "./settings.ts";
-import { inlineResult, ompResult } from "./source.ts";
+import { inlineFiles, inlineResult, ompResult } from "./source.ts";
 
 const programmatic = new AsyncLocalStorage();
 
@@ -83,12 +83,12 @@ function definition(name, tool, cwd, bindings, stage) {
         ...(tool.category === "codemode" && {
           program: bindings(id, ctx, tool.bindings, tool.source),
         }),
-        ...(update && { update: (partial) => update(inlineResult(partial)) }),
+        ...(update && { update: (partial) => update(inlineFiles(partial)) }),
         searchHistory: history,
         userText: () => history().at(-1)?.text,
       });
       if (programmatic.getStore()) return inlineResult(ompResult(result));
-      const visible = inlineResult(result);
+      const visible = inlineFiles(result);
       return { ...visible, details: withOrigin(tool, visible.details) };
     },
   };

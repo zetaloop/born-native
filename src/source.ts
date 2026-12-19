@@ -48,12 +48,11 @@ export function mcpContent(content: Content[]) {
     };
   });
 }
-export function inlineResult(result: Result) {
-  if (result.content.every((b) => b.type === "text" || b.type === "image"))
-    return { ...result, content: result.content };
+export function inlineFiles(result: Result) {
+  if (result.content.every((b) => b.type !== "file")) return { ...result, content: result.content };
   const files = result.content.filter((b) => b.type === "file");
-  const audio = result.content.filter((b) => b.type === "audio");
-  const content = toLlmContent({
+  return {
+    ...result,
     content: result.content.map((b) =>
       b.type === "file"
         ? {
@@ -62,16 +61,18 @@ export function inlineResult(result: Result) {
           }
         : b,
     ),
-  });
-  if (!audio.length && !files.length) return { ...result, content };
+    details: { ...(record(result.details) ? result.details : {}), files },
+  };
+}
+export function inlineResult(result: Result) {
+  if (result.content.every((b) => b.type === "text" || b.type === "image"))
+    return { ...result, content: result.content };
+  const { content, details } = inlineFiles(result);
+  const audio = content.filter((b) => b.type === "audio");
   return {
     ...result,
-    content,
-    details: {
-      ...(record(result.details) ? result.details : {}),
-      ...(audio.length && { audio }),
-      ...(files.length && { files }),
-    },
+    content: toLlmContent({ content }),
+    details: audio.length ? { ...(record(details) ? details : {}), audio } : details,
   };
 }
 export type Update = (result: { content: Content[]; details?: unknown }) => void;
