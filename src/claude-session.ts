@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { serial } from "./batch.ts";
 import { jsonText, record } from "./json.ts";
 import type { Deliver, ShellEnv, Update } from "./source.ts";
 import { Stdio } from "./stdio.ts";
@@ -166,30 +167,14 @@ function session(
     if (m.is_error) active.done.reject(new Error(jsonText(m.result ?? m.errors)));
     else active.done.resolve(jsonText(m.result));
   }
-  let queue = Promise.resolve(),
-    closing = false;
-  function enqueue<T>(run: () => Promise<T>, signal?: AbortSignal) {
-    signal?.throwIfAborted();
-    const result = queue.then(run);
-    queue = result.then(
-      () => {},
-      () => {},
-    );
-    if (!signal) return result;
-    const cancelled = Promise.withResolvers<never>();
-    const abort = () => cancelled.reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    return Promise.race([result, cancelled.promise]).finally(() =>
-      signal.removeEventListener("abort", abort),
-    );
-  }
+  const enqueue = serial();
+  let closing = false;
   function turn(
     request: { name: string; args: Message; catalog?: string[] } | string,
     signal?: AbortSignal,
     context?: { update?: Update; shellEnv?: ShellEnv },
   ) {
     return enqueue(async () => {
-      signal?.throwIfAborted();
       if (closing) throw new Error("Claude tool session is closed");
       if (context?.shellEnv)
         await control("apply_flag_settings", { settings: { env: context.shellEnv } });

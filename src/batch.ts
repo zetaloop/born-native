@@ -1,3 +1,23 @@
+/** A queued cancellation returns immediately; the next call still waits for the active one. */
+export function serial() {
+  let queue: Promise<unknown> = Promise.resolve();
+  return function enqueue<T>(run: () => Promise<T>, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const result = queue.then(() => {
+      signal?.throwIfAborted();
+      return run();
+    });
+    queue = result.catch(() => {});
+    if (!signal) return result;
+    const cancelled = Promise.withResolvers<never>();
+    const abort = () => cancelled.reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    return Promise.race([result, cancelled.promise]).finally(() =>
+      signal.removeEventListener("abort", abort),
+    );
+  };
+}
+
 /** Calls arriving together share the source's cancellation signal until its last caller leaves. */
 export function batch<T, R>(
   execute: (
