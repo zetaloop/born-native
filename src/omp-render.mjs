@@ -1,4 +1,3 @@
-import { structuredPatchHunks } from "@oh-my-pi/pi-natives";
 import { jsx } from "@oh-my-pi/pi-tui";
 import { parseUnifiedDiff } from "@oh-my-pi/pi-tui/text/diff";
 
@@ -16,6 +15,7 @@ import {
 } from "./display.ts";
 import { categories as dsh } from "./dsh-tools.mjs";
 import { categories as grok } from "./grok.ts";
+import { structuredPatchHunks } from "./omp-natives.mjs";
 
 const caption = (value, style = "muted") => jsx("text", { spans: [{ t: value, s: style }] });
 

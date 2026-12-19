@@ -5,10 +5,10 @@ import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema/wire";
 import { classifyModel } from "@oh-my-pi/pi-catalog/identity";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import { cfgToolsApproval } from "@oh-my-pi/pi-coding-agent/tools/settings";
-import { IpcConnection, PtySession, Shell } from "@oh-my-pi/pi-natives";
 import { postmortem } from "@oh-my-pi/pi-utils";
 
 import { evalBindings } from "./omp-eval.mjs";
+import { IpcConnection, PtySession, Shell } from "./omp-natives.mjs";
 import { programClient } from "./program-worker.mjs";
 import { ompResult } from "./source.ts";
 import { serve } from "./worker.mjs";
