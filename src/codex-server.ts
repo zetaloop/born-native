@@ -35,7 +35,7 @@ interface Channel {
   fail(error: unknown): void;
 }
 
-export function codexServer(cwd: string, env: NodeJS.ProcessEnv) {
+export function codexServer(cwd: string, env: NodeJS.ProcessEnv, browser = false) {
   const channels = new Map<string, Channel>(),
     threads = new Map<string, Channel>();
   let server: ReturnType<typeof connect> | undefined;
@@ -51,7 +51,7 @@ export function codexServer(cwd: string, env: NodeJS.ProcessEnv) {
     });
     const rpc = new Stdio(
       "codex",
-      ["app-server", "--disable", "apps", "--disable", "plugins"],
+      ["app-server", "--disable", "apps", ...(browser ? [] : ["--disable", "plugins"])],
       { cwd, env },
       (m) => {
         const thread =
@@ -115,8 +115,10 @@ export function codexServer(cwd: string, env: NodeJS.ProcessEnv) {
       ]);
       const state: Record<string, { enabled: false }> = {};
       const requiredServers = new Set<string>();
+      if (browser) requiredServers.add("node_repl");
       for (const hook of hooks.data.flatMap((group) => group.hooks)) {
         if (!hook.enabled) continue;
+        if (browser && hook.server === "node_repl" && hook.tool === "turn_ended") continue;
         if (!hook.isManaged && sessionEvents.has(hook.eventName))
           state[hook.key] = { enabled: false };
         else if (hook.handlerType === "mcpTool") requiredServers.add(hook.server);

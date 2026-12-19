@@ -44,14 +44,14 @@ Rename a tool with `source/tool:alias`. For example, Oh My Pi already has a `wai
 
 ## Sources
 
-| Source   | `edit`                                                          | `shell`                                              | `grep`                             | `search`                  | `codemode`     |
-| -------- | --------------------------------------------------------------- | ---------------------------------------------------- | ---------------------------------- | ------------------------- | -------------- |
-| `codex`  | `apply_patch`, `view_image`                                     | `exec_command`, `write_stdin`                        |                                    | `web.run`                 | `exec`, `wait` |
-| `claude` | `Read`, `Write`, `Edit`, `NotebookEdit`                         | `Bash`, `PowerShell`, `TaskStop`, `Monitor`          | `Glob`, `Grep`                     | `WebSearch`, `WebFetch`   |                |
-| `dsh`    | `read`, `read_image`, `write`, `edit`                           | `bash`, `pwsh`, `job_list`, `job_output`, `job_kill` | `glob`, `grep`                     | `web_search`, `web_fetch` | `run_code`     |
-| `grok`   | `Read`, `Write`, `StrReplace`, `EditNotebook`, `Delete`         | `Shell`, `Await`                                     | `Grep`, `Glob`                     | `WebSearch`, `WebFetch`   | `Execute`      |
-| `pi`     | `read`, `write`, `edit`                                         | `bash`, `powershell`                                 | `grep`, `find`, `ls`               |                           | `codemode`     |
-| `omp`    | `read`, `write`, `edit`, `ast_edit`, `lsp`, `resolve`, `reject` | `bash`, `wait`                                       | `glob`, `grep`, `ast_grep`, `find` | `web_search`              | `eval`         |
+| Source   | `edit`                                                          | `shell`                                              | `grep`                             | `search`                  | `codemode`     | `browser`                                                                |
+| -------- | --------------------------------------------------------------- | ---------------------------------------------------- | ---------------------------------- | ------------------------- | -------------- | ------------------------------------------------------------------------ |
+| `codex`  | `apply_patch`, `view_image`                                     | `exec_command`, `write_stdin`                        |                                    | `web.run`                 | `exec`, `wait` | `node_repl.js`, `node_repl.js_reset`, `node_repl.js_add_node_module_dir` |
+| `claude` | `Read`, `Write`, `Edit`, `NotebookEdit`                         | `Bash`, `PowerShell`, `TaskStop`, `Monitor`          | `Glob`, `Grep`                     | `WebSearch`, `WebFetch`   |                |                                                                          |
+| `dsh`    | `read`, `read_image`, `write`, `edit`                           | `bash`, `pwsh`, `job_list`, `job_output`, `job_kill` | `glob`, `grep`                     | `web_search`, `web_fetch` | `run_code`     |                                                                          |
+| `grok`   | `Read`, `Write`, `StrReplace`, `EditNotebook`, `Delete`         | `Shell`, `Await`                                     | `Grep`, `Glob`                     | `WebSearch`, `WebFetch`   | `Execute`      |                                                                          |
+| `pi`     | `read`, `write`, `edit`                                         | `bash`, `powershell`                                 | `grep`, `find`, `ls`               |                           | `codemode`     |                                                                          |
+| `omp`    | `read`, `write`, `edit`, `ast_edit`, `lsp`, `resolve`, `reject` | `bash`, `wait`                                       | `glob`, `grep`, `ast_grep`, `find` | `web_search`              | `eval`         |                                                                          |
 
 Set `shell` at the top level to choose a preferred shell (`bash`, `pwsh`, or `zsh`). Otherwise, each source uses its own default. Selecting a specific shell tool or passing the `shell` argument to Codex overrides this preference.
 
@@ -60,6 +60,8 @@ The shells available in DeepSeek Harness depend on the profile. Claude Code's `B
 The Claude Code source requires permission to load a [session-local mod](https://code.claude.com/docs/en/plugins/mods/overview). For `claude/Read`, models that accept PDF attachments receive the original document. Other models receive extracted text and, when supported, page images. This conversion uses Poppler's `pdftotext` and `pdftoppm` on `PATH`.
 
 Use `codex/web.run` in your configuration. The model sees `web_run` because Born Native replaces dots in tool names with underscores.
+
+Set `"browser": "codex"` to work with open tabs in your usual browser. [Set up the ChatGPT browser extension](https://learn.chatgpt.com/docs/chrome-extension) in the profile you use. This adds the Node REPL tools `node_repl.js`, `node_repl.js_reset`, and `node_repl.js_add_node_module_dir` independently of `codemode`. The REPL can also run general JavaScript. Its default timeout is 120 seconds.
 
 `omp/ast_edit` previews a change. With `edit: "omp"`, `resolve` applies the proposal and `reject` discards it, through OMP's Bash commands or as separate tools with another shell.
 

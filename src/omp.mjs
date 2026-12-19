@@ -8,6 +8,7 @@ import { normalizeToolName } from "@oh-my-pi/pi-coding-agent/tools/builtin-names
 import {
   catalogs,
   createSources,
+  endTurn,
   linkedTools,
   loadout,
   needsDiscovery,
@@ -79,6 +80,9 @@ function definition(name, tool, cwd, bindings, stage) {
       const result = await tool.call(args, signal, {
         shellEnv: { PI_TOOL_CALL_ID: id },
         display: "rows",
+        ...(tool.category === "browser" && {
+          confirm: (title, message) => ctx.ui.confirm(title, message, { signal }),
+        }),
         structured: nested,
         ...(!nested &&
           tool.source === "omp" &&
@@ -459,7 +463,10 @@ export default async function bornNative(omp) {
   omp.on("session_start", start);
   omp.on("turn_start", () => turns.set(true));
   omp.on("turn_end", () => turns.set(false));
-  omp.on("agent_end", () => turns.set(false));
+  omp.on("agent_end", async () => {
+    turns.set(false);
+    if (sources) await endTurn(sources);
+  });
   omp.on("session_switch", start);
   omp.on("before_agent_start", async (_event, context) => {
     if (sources)

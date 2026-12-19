@@ -151,6 +151,7 @@ export interface Program {
   call(name: string, args: unknown, signal: AbortSignal): Promise<Result>;
 }
 export interface Source {
+  endTurn?(): Promise<void>;
   channel?(category: Category): string;
   shells?(choices: readonly Choice[]): ReturnType<typeof import("./settings.ts").shellSelection>;
   tools(

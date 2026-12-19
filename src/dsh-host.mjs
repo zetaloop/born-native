@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   catalogs,
   createSources,
+  endTurn,
   linkedTools,
   loadout,
   needsDiscovery,
@@ -110,6 +111,8 @@ function attach(ctx, service, config) {
       const { reason } = e.data;
       if (reason.kind === "aborted" && reason.reason.kind === "user") interrupted.add(s);
       else if (reason.kind === "completed") interrupted.delete(s);
+      for (const [agent, sessions] of agents)
+        if (agent.session === s) for (const { sources } of sessions.values()) void endTurn(sources);
     }
     const turns = windows.get(s);
     if (e.type === "step/start") turns?.set(true);
@@ -239,7 +242,7 @@ function attach(ctx, service, config) {
           "danger-full-access";
         const needsApproval =
           !fullAccess &&
-          tool.source !== "codex" &&
+          (tool.source !== "codex" || category === "browser") &&
           tool.source !== "dsh" &&
           approval(tool, args) !== "read";
         if (

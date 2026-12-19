@@ -6,6 +6,7 @@ import { Context, Effect, Stream } from "effect";
 import {
   catalogs,
   createSources,
+  endTurn,
   linkedTools,
   loadout,
   needsDiscovery,
@@ -25,6 +26,7 @@ import { readSettings } from "./settings.ts";
 
 const id = "@zetaloop/born-native";
 const output = Context.Service("@opencode/ToolOutput");
+const form = Context.Service("@opencode/Form");
 const categories = new Map(
   Object.entries({
     read: "edit",
@@ -225,7 +227,11 @@ export default {
           Effect.forkScoped,
         );
       yield* host.session.hook("experimental.idle", (e) =>
-        Effect.sync(() => sessions.get(e.sessionID)?.turns.set(false)),
+        Effect.promise(async () => {
+          const state = sessions.get(e.sessionID);
+          state?.turns.set(false);
+          if (state) await endTurn(state.sources);
+        }),
       );
 
       let original = new Map();
@@ -297,6 +303,22 @@ export default {
                   try: (signal) =>
                     target.call(args, signal, {
                       display: "summary",
+                      ...(tool.category === "browser" && {
+                        confirm: (title, message) =>
+                          run(
+                            Effect.gen(function* () {
+                              const response = yield* (yield* form).ask({
+                                sessionID: call.sessionID,
+                                title,
+                                fields: [{ key: "allow", type: "boolean", title: message }],
+                              });
+                              return (
+                                response.status === "answered" && response.answer.allow === true
+                              );
+                            }),
+                            { signal },
+                          ),
+                      }),
                       structured: !!tool.outputSchema,
                       ...(program && { program }),
                       searchHistory: () => request?.history ?? [],

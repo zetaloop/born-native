@@ -19,6 +19,10 @@ import type {
 
 export type SelectedTool = NativeTool & { source: string; nativeName: string };
 
+export async function endTurn(sources: Readonly<Record<string, Source>>) {
+  await Promise.all(Object.values(sources).flatMap((source) => source.endTurn?.() ?? []));
+}
+
 export function createSources(
   settings: Settings,
   {

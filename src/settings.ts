@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { jsonText, record } from "./json.ts";
 
-export const categories = ["edit", "shell", "grep", "search", "codemode"] as const;
+export const categories = ["edit", "shell", "grep", "search", "codemode", "browser"] as const;
 export type Category = (typeof categories)[number];
 export type Shell = "bash" | "pwsh" | "zsh";
 export function isShell(value: unknown): value is Shell {

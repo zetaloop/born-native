@@ -11,6 +11,7 @@ import {
 
 import {
   catalogs,
+  endTurn,
   linkedTools,
   loadout,
   needsDiscovery,
@@ -38,6 +39,7 @@ const builtins: Record<Category, readonly string[]> = {
   grep: ["grep", "find", "ls"],
   search: [],
   codemode: ["codemode"],
+  browser: [],
 };
 const categoriesByName = new Map(
   Object.entries(builtins).flatMap(([category, names]) =>
@@ -175,6 +177,9 @@ function definition(
       const captured = tool.bindings === "snapshot" ? bindings.capture(ctx.tools, _id) : undefined;
       const result = await tool.call(args, signal, {
         display: "summary",
+        ...(tool.category === "browser" && {
+          confirm: (title, message) => ctx.ui.confirm(title, message, signal ? { signal } : {}),
+        }),
         ...(tool.category === "codemode" && {
           program: {
             sessionId: ctx.sessionManager.getSessionId(),
@@ -491,7 +496,10 @@ export function registerSources(
   });
   pi.on("turn_start", () => host?.bindings.turns.set(true));
   pi.on("turn_end", () => host?.bindings.turns.set(false));
-  pi.on("agent_end", () => host?.bindings.turns.set(false));
+  pi.on("agent_end", async () => {
+    host?.bindings.turns.set(false);
+    await endTurn(sources);
+  });
   pi.on("agent_before_settle", ({ outcome }) => {
     if (host) host.interrupted = outcome === "aborted";
   });

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { batch } from "./batch.ts";
+import { browserTools, codexBrowser } from "./codex-browser.ts";
 import { CodexHandles } from "./codex-handles.ts";
 import { commandOutput } from "./codex-output.ts";
 import type { codexProgram } from "./codex-program.ts";
@@ -11,7 +12,7 @@ import { searchRoute } from "./codex-search.ts";
 import { codexServer } from "./codex-server.ts";
 import type { localEndpoint } from "./endpoint.ts";
 import { jsonText, record } from "./json.ts";
-import type { Settings } from "./settings.ts";
+import type { Category, Settings } from "./settings.ts";
 import type {
   Confirm,
   ConversationText,
@@ -59,12 +60,13 @@ export const toolCategories = {
   write_stdin: "shell",
   exec: "codemode",
   wait: "codemode",
+  ...browserTools,
 } as const;
 
 async function start(
   cwd: string,
   settings: Settings,
-  mode: "tools" | "search" | "program",
+  mode: "tools" | "search" | "program" | "browser",
   env: NodeJS.ProcessEnv,
   server: ReturnType<typeof codexServer>,
   handles: ReturnType<CodexHandles["session"]>,
@@ -84,6 +86,12 @@ async function start(
   let route: Awaited<ReturnType<typeof searchRoute>> | undefined;
   let program: Awaited<ReturnType<typeof codexProgram>> | undefined;
   const receiver = `born_native_${randomUUID().replaceAll("-", "")}`;
+  const browser =
+    mode === "browser"
+      ? codexBrowser(async (signal) => {
+          await turn([{ id: randomUUID(), output: "" }], signal);
+        })
+      : undefined;
   const http: Parameters<typeof localEndpoint>[0] = async (path, body, headers, signal) => {
     const first = calls[0];
     const pathname = path.split("?")[0];
@@ -98,7 +106,7 @@ async function start(
     }
     if (pathname !== "/v1/responses" || !first)
       throw new Error(`Unexpected Codex request: ${path}`);
-    if (!declarations.length && Array.isArray(body.tools)) {
+    if (!browser && !declarations.length && Array.isArray(body.tools)) {
       declarations = body.tools
         .filter(record)
         .flatMap((spec) =>
@@ -212,7 +220,7 @@ async function start(
           ];
         });
     }
-    const items: Record<string, unknown>[] = [];
+    const items: Record<string, unknown>[] = browser ? await browser.take() : [];
     for (const active of calls) {
       if (!active.sent && active.signal?.aborted) continue;
       let item: Record<string, unknown> | undefined;
@@ -468,6 +476,12 @@ async function start(
   async function respond(message: Record<string, unknown>) {
     const params = record(message.params) ? message.params : {};
     const item = record(params.item) ? params.item : {};
+    if (browser && message.method === "mcpServer/elicitation/request") {
+      rpc.send({ id: message.id, result: await browser.approval(params) });
+      return;
+    }
+    if (browser && message.method === "item/completed" && item.type === "mcpToolCall")
+      browser.complete(item);
     if (
       message.method === "rawResponseItem/completed" &&
       item.type === "function_call_output" &&
@@ -633,6 +647,7 @@ async function start(
     closed = true;
     route?.close();
     try {
+      await browser?.endTurn();
       await program?.close();
     } finally {
       await detach();
@@ -675,7 +690,8 @@ async function start(
       );
       return await rpc.request("thread/start", {
         ephemeral: true,
-        approvalPolicy: permissionMode === "danger-full-access" ? "never" : "on-request",
+        approvalPolicy:
+          !browser && permissionMode === "danger-full-access" ? "never" : "on-request",
         sandbox: permissionMode,
         ...(mode === "tools" && { experimentalRawEvents: true }),
         cwd,
@@ -720,6 +736,13 @@ async function start(
       throw new Error("Codex did not open an ephemeral thread");
     threadId = started.thread.id;
     channel.bind(threadId);
+    if (browser)
+      return {
+        tools: await browser.tools(rpc, cwd, threadId, disconnected),
+        endTurn: browser.endTurn,
+        disconnected,
+        close,
+      };
     await turn([{ id: randomUUID(), output: "" }]);
     if (mode === "program") await detach();
     return { tools: declarations, disconnected, close };
@@ -738,12 +761,15 @@ export function codex(
   const sessions = new Map<string, ReturnType<typeof start>>();
   const servers = new Map<string, ReturnType<typeof codexServer>>();
   const handles = new Map<string, CodexHandles>();
+  const channel = (category: Category) => {
+    if (category === "codemode") return "program";
+    if (category === "search" || category === "browser") return category;
+    return "tools";
+  };
   return {
-    channel: (category) => (category === "search" || category === "codemode" ? category : "tools"),
+    channel,
     async tools(cwd, choices, _model, shellEnv) {
-      const groups = Map.groupBy(choices, ({ category }) =>
-        category === "search" ? "search" : category === "codemode" ? "program" : "tools",
-      );
+      const groups = Map.groupBy(choices, ({ category }) => channel(category));
       return (
         await Promise.all(
           Array.from(groups, async ([mode, selection]) => {
@@ -756,10 +782,11 @@ export function codex(
             session = sessions.get(key);
             if (!session) {
               const env = environment();
-              let server = servers.get(cwd);
+              const serverKey = mode === "browser" ? key : cwd;
+              let server = servers.get(serverKey);
               if (!server) {
-                server = codexServer(cwd, env);
-                servers.set(cwd, server);
+                server = codexServer(cwd, env, mode === "browser");
+                servers.set(serverKey, server);
               }
               let ids = handles.get(key);
               if (!ids) {
@@ -788,6 +815,11 @@ export function codex(
           }),
         )
       ).flat();
+    },
+    async endTurn() {
+      await Promise.all(
+        Array.from(sessions.values(), async (session) => (await session).endTurn?.()),
+      );
     },
     async close() {
       await Promise.all(Array.from(sessions.values(), async (session) => (await session).close()));
