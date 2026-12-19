@@ -162,11 +162,11 @@ export default async function bornNative(omp) {
       tools,
       sessionId: ctx.sessionManager.getSessionId(),
       ready: turns.ready,
-      notify: (text) =>
+      notify: (text, hidden) =>
         omp.sendMessage({
           customType: "codemode-notify",
           content: text,
-          display: true,
+          display: !hidden,
           details: { toolCallId: parentToolCallId },
         }),
       store: branchStore(
@@ -363,7 +363,7 @@ export default async function bornNative(omp) {
       if (missing.length)
         return install(
           groups.map((g) => {
-            const t = missing.find((t) => t.category === g.category);
+            const t = missing.find((t) => g.tools.some((item) => item.name === t.name));
             return t
               ? {
                   ...g,

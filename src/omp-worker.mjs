@@ -128,7 +128,15 @@ async function open(sdk, send) {
     .find((t) => t?.toolRegistry instanceof Map);
   if (!base) throw new Error("OMP did not expose its tool session");
   const programs = programClient(send);
-  base.getEvalPreludes = base.getAdvertisedEvalPreludes = () => [];
+  const browser = base.getEvalPreludes().find((p) => p.name === "browser");
+  base.getEvalPreludes = base.getAdvertisedEvalPreludes = () =>
+    browser && browser.enabled?.() !== false ? [browser] : [];
+  let guided = false;
+  base.noteEvalPreludeCall = (name) => {
+    const call = scope.getStore();
+    if (call && browser && name === browser.name && !guided)
+      call.guide = browser.firstCallDocumentation;
+  };
   const bridge = evalBindings(session, base, () => {
     const { token, tools } = scope.getStore();
     return (name) => {
@@ -229,6 +237,7 @@ async function open(sdk, send) {
                 category: categories.get(name) ?? "edit",
                 ...(commands && proposalActions.includes(name) && { shellCommand: true }),
                 ...(t.deferrable && { deferrable: true }),
+                ...(name === "eval" && base.getEvalPreludes().length && { also: ["browser"] }),
                 description: t.description,
                 ...form(t),
                 ...(t.promptGuidelines && {
@@ -241,7 +250,13 @@ async function open(sdk, send) {
         const t = native(p.name);
         if (method === "tools/describe" && t?.name === "eval")
           return {
-            eval: `${t.description}\nUse the eval read() helper for help:// topics.`,
+            eval: [
+              t.description,
+              "Use the eval read() helper for help:// topics.",
+              browser?.guidance,
+            ]
+              .filter(Boolean)
+              .join("\n\n"),
           };
         if (method !== "tools/call" || !t) throw new Error(`Unknown OMP tool: ${p.name}`);
         const args = validateAgentToolArguments(
@@ -263,6 +278,11 @@ async function open(sdk, send) {
             : undefined,
           base.getToolContext?.(),
         );
+        const guide = scope.getStore().guide;
+        if (guide && !guided) {
+          guided = true;
+          result = { ...result, guide };
+        }
         if (p.stage) {
           const head = queue.peekPendingHead();
           if (head?.sourceToolName === t.name && head.id !== previous)

@@ -114,7 +114,8 @@ async function start(cwd: string, env: NodeJS.ProcessEnv, deliver: Deliver | und
             );
             if (!record(r) || !Array.isArray(r.content))
               throw new Error(`OMP returned no result for ${t.name}`);
-            const { sharedDisplayText, proposal, ...value } = r;
+            const { sharedDisplayText, proposal, guide, ...value } = r;
+            if (typeof guide === "string") await program?.notify?.(guide, true);
             if (proposal)
               context?.stage?.(
                 async (decision) =>

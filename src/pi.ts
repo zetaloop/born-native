@@ -184,11 +184,11 @@ function definition(
           program: {
             sessionId: ctx.sessionManager.getSessionId(),
             ready: bindings.turns.ready,
-            notify: (text) =>
+            notify: (text, hidden) =>
               pi.sendMessage({
                 customType: "codemode-notify",
                 content: text,
-                display: true,
+                display: !hidden,
                 details: { toolCallId: _id },
               }),
             tools: ctx.tools.map((t) => callable.find((d) => d.name === t.name) ?? t),

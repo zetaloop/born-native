@@ -53,28 +53,35 @@ function selectTools(
   source: string,
   available: NativeTool[],
   choices: Choice[],
+  sourceChoices: Choice[],
   normalize = (name: string) => name,
   model?: ModelLookup,
 ) {
   const selected = new Set<NativeTool>();
-  const aliases = new Map<string, string>();
-  for (const { category, name, alias } of choices) {
+  for (const { category, name } of choices) {
     const found = available.filter(
-      (tool) => tool.category === category && (!name || tool.name === name),
+      (tool) =>
+        (tool.category === category || tool.also?.includes(category)) &&
+        (!name || tool.name === name),
     );
     if (!found.length)
       throw new Error(`${source} offers no ${name ?? category} tool in this session`);
     for (const tool of found) selected.add(tool);
-    if (name && alias) {
-      const previous = aliases.get(name);
-      if (previous && previous !== alias)
-        throw new Error(`Conflicting aliases for ${source}/${name}: ${previous}, ${alias}`);
-      aliases.set(name, alias);
-    }
   }
   return Array.from(selected, (tool): SelectedTool => {
+    const aliases = new Set(
+      sourceChoices.flatMap((c) =>
+        c.name === tool.name &&
+        c.alias &&
+        (c.category === tool.category || tool.also?.includes(c.category))
+          ? [c.alias]
+          : [],
+      ),
+    );
+    if (aliases.size > 1)
+      throw new Error(`Conflicting aliases for ${source}/${tool.name}: ${[...aliases].join(", ")}`);
     const nativeName = tool.name,
-      name = normalize(aliases.get(nativeName) ?? nativeName.replaceAll(".", "_"));
+      name = normalize(aliases.values().next().value ?? nativeName.replaceAll(".", "_"));
     return {
       ...tool,
       source,
@@ -169,7 +176,7 @@ export async function catalogs(
     }
     return tools;
   }
-  return Promise.all(
+  const groups = await Promise.all(
     Array.from(plan, async ([category, choices]) => {
       const builtin = choices.filter((choice) => choice.source === "builtin");
       try {
@@ -188,6 +195,7 @@ export async function catalogs(
                 source,
                 shells ? shells.select(tools) : tools,
                 group,
+                choicesBySource.get(source) ?? group,
                 normalize,
                 lookup,
               );
@@ -202,6 +210,15 @@ export async function catalogs(
       }
     }),
   );
+  // A program can provide another category through the same entry point.
+  for (const group of groups) {
+    group.tools = group.tools.filter((t) => {
+      if (t.category === group.category) return true;
+      const primary = groups.find((g) => g.category === t.category);
+      return !primary?.tools.some((p) => p.source === t.source && p.nativeName === t.nativeName);
+    });
+  }
+  return groups;
 }
 
 export function needsDiscovery(groups: Awaited<ReturnType<typeof catalogs>>) {
@@ -230,8 +247,8 @@ export function loadout(
         keep.add(name);
       } else for (const n of enabled) if (registered.get(n) === group.category) keep.add(n);
     }
-    for (const { name } of group.tools) {
-      if (registered.has(name) && (registered.get(name) !== group.category || keep.has(name)))
+    for (const { name, category } of group.tools) {
+      if (registered.has(name) && (registered.get(name) !== category || keep.has(name)))
         error = `Tool name ${name} is already registered`;
       if (admitted && !admitted.has(name)) error = `${name} is unavailable in this tool scope`;
     }
@@ -251,11 +268,9 @@ export function loadout(
     for (const name of enabled)
       if (registered.get(name) === group.category && !keep.has(name)) active.delete(name);
     for (const name of keep) active.add(name);
-    for (const t of group.tools) {
-      tools.set(t.name, t);
-      active.add(t.name);
-    }
+    for (const t of group.tools) tools.set(t.name, t);
   }
+  for (const name of tools.keys()) active.add(name);
   return { tools, active, errors };
 }
 

@@ -94,6 +94,7 @@ export const programFor = (snapshot, groups, registered, slots) =>
     const definitions = new Map(snapshot.definitions.map((d) => [d.name, d]));
     for (const n of plan.active) {
       const t = plan.tools.get(n);
+      if (t?.category === "codemode") continue;
       if (t) {
         const key = slots.get(t);
         if (!definitions.has(key)) continue;

@@ -109,6 +109,7 @@ export interface ProgramTool extends ToolSpec {
 export interface NativeTool extends ToolSpec {
   disconnected?(): boolean;
   category: Category;
+  also?: Category[];
   bindings?: "snapshot";
   describe?(
     tools: readonly ProgramTool[],
@@ -142,7 +143,7 @@ export interface NativeTool extends ToolSpec {
 export interface Program {
   sessionId?: string;
   ready?(signal: AbortSignal): Promise<void>;
-  notify?(text: string): void | Promise<void>;
+  notify?(text: string, hidden?: boolean): void | Promise<void>;
   store?: {
     read(): Record<string, unknown> | Promise<Record<string, unknown>>;
     write(changes: unknown): void;

@@ -51,7 +51,7 @@ Rename a tool with `source/tool:alias`. For example, Oh My Pi already has a `wai
 | `dsh`    | `read`, `read_image`, `write`, `edit`                           | `bash`, `pwsh`, `job_list`, `job_output`, `job_kill` | `glob`, `grep`                     | `web_search`, `web_fetch` | `run_code`     |                                                                          |
 | `grok`   | `Read`, `Write`, `StrReplace`, `EditNotebook`, `Delete`         | `Shell`, `Await`                                     | `Grep`, `Glob`                     | `WebSearch`, `WebFetch`   | `Execute`      |                                                                          |
 | `pi`     | `read`, `write`, `edit`                                         | `bash`, `powershell`                                 | `grep`, `find`, `ls`               |                           | `codemode`     |                                                                          |
-| `omp`    | `read`, `write`, `edit`, `ast_edit`, `lsp`, `resolve`, `reject` | `bash`, `wait`                                       | `glob`, `grep`, `ast_grep`, `find` | `web_search`              | `eval`         |                                                                          |
+| `omp`    | `read`, `write`, `edit`, `ast_edit`, `lsp`, `resolve`, `reject` | `bash`, `wait`                                       | `glob`, `grep`, `ast_grep`, `find` | `web_search`              | `eval`         | `eval`                                                                   |
 
 Set `shell` at the top level to choose a preferred shell (`bash`, `pwsh`, or `zsh`). Otherwise, each source uses its own default. Selecting a specific shell tool or passing the `shell` argument to Codex overrides this preference.
 
@@ -61,7 +61,9 @@ The Claude Code source requires permission to load a [session-local mod](https:/
 
 Use `codex/web.run` in your configuration. The model sees `web_run` because Born Native replaces dots in tool names with underscores.
 
-Set `"browser": "codex"` to work with open tabs in your usual browser. [Set up the ChatGPT browser extension](https://learn.chatgpt.com/docs/chrome-extension) in the profile you use. This adds the Node REPL tools `node_repl.js`, `node_repl.js_reset`, and `node_repl.js_add_node_module_dir` independently of `codemode`. The REPL can also run general JavaScript. Its default timeout is 120 seconds.
+Set `"browser": "codex"` to work with open tabs in your usual browser. [Set up the ChatGPT browser extension](https://learn.chatgpt.com/docs/chrome-extension) in the profile you use. The Node REPL works independently of `codemode` and can also run general JavaScript. Its default timeout is 120 seconds.
+
+Oh My Pi provides browser controls through `eval`. Use `"browser": "omp"` to add `eval` alongside another Code Mode, or just `"codemode": "omp"` to get both. To work with existing tabs, install the [OMP browser extension](https://github.com/can1357/oh-my-pi/tree/main/packages/browser-relay) and ask the model to use the relay.
 
 `omp/ast_edit` previews a change. With `edit: "omp"`, `resolve` applies the proposal and `reject` discards it, through OMP's Bash commands or as separate tools with another shell.
 

@@ -280,12 +280,12 @@ export default {
                 let writes;
                 if (program) {
                   program.ready = state.turns.ready;
-                  program.notify = (text) =>
+                  program.notify = (text, hidden) =>
                     run(
                       host.session.synthetic({
                         sessionID: call.sessionID,
                         text,
-                        description: "Code Mode",
+                        ...(hidden ? { resume: false } : { description: "Code Mode" }),
                         metadata: { source: "codemode", callID: call.id },
                       }),
                     );
@@ -418,8 +418,7 @@ export default {
             ...g,
             error:
               g.error ??
-              (g.category === "codemode" &&
-              g.tools.length &&
+              (g.tools.some((t) => t.category === "codemode") &&
               (!enabled.has("execute") || !scope?.snapshot?.codeModeCatalog)
                 ? "OpenCode did not admit Code Mode"
                 : undefined) ??
