@@ -11,17 +11,17 @@ The tools your model was built to use, in the harness you choose.
 | [OpenCode](https://github.com/anomalyco/opencode)                   | `opencode plugin add @zetaloop/born-native`              |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | `dsh plugin --profile desktop add @zetaloop/born-native` |
 
-Install the CLI for each source you select (`codex`, `claude`, `dsh`, `grok`, `pi`, or `omp`). Each CLI uses its own login and settings. The `grok` source requires Grok Build 2.x.
+Install the CLI for each [source](#sources) you select. Born Native uses each CLI's existing login and settings. The `grok` source requires Grok Build 2.x, and `claude` needs permission to load a [session-local mod](https://code.claude.com/docs/en/plugins/mods/overview).
 
 For DeepSeek Harness, use `--profile web` if you run the web app.
 
-In OpenCode, list `@zetaloop/born-native` first among external plugins in `opencode.json` so it can identify built-in tools before other plugins modify them.
+In `opencode.json`, list `@zetaloop/born-native` first among external plugins so it can replace built-in tools.
 
 ## Configuration
 
 Create `~/.config/born-native/config.json`, or `$XDG_CONFIG_HOME/born-native/config.json` if `XDG_CONFIG_HOME` is set.
 
-Each agent (`pi`, `omp`, `opencode`, or `dsh`) has its own section. Use the provider IDs from that agent, since different agents may use different IDs for the same provider.
+Under `pi`, `omp`, `opencode`, or `dsh`, use the exact provider ID from that agent.
 
 ```json
 {
@@ -36,11 +36,13 @@ Each agent (`pi`, `omp`, `opencode`, or `dsh`) has its own section. Use the prov
 }
 ```
 
-Use a source name for a whole category, `source/tool` for a single tool, or an array to combine them.
+Use a source name for a whole category, `source/tool` for a single tool, or an array to combine them. Your selection replaces the built-in tools in that category.
 
-Leave a category out or use `"builtin"` to keep the agent's current tools. Use `"builtin/read"` to select just its built-in `read` tool, or `[]` to disable the entire category.
+Leave a category out or use `"builtin"` to keep the agent's current tools. Use `"builtin/read"` for just its built-in `read` tool, or `[]` to disable the category.
 
-Rename a tool with `source/tool:alias`. For example, Oh My Pi already has a `wait` tool, so you can use `"codemode": ["codex", "codex/wait:wait_cell"]` to keep both. If names conflict, the agent keeps its original tools for that category.
+Under a provider, `shell` selects the tool source. The top-level `shell` sets the preferred interpreter (`bash`, `pwsh`, or `zsh`) for imported tools. An explicit choice like `claude/Bash` or the `shell` argument to `exec_command` takes precedence.
+
+If tool names conflict, the agent keeps its original tools for that category. Rename an imported tool with `source/tool:alias`. For example, `"codemode": ["codex", "codex/wait:wait_cell"]` lets Oh My Pi keep `wait` and call Codex's version as `wait_cell`.
 
 ## Sources
 
@@ -53,25 +55,27 @@ Rename a tool with `source/tool:alias`. For example, Oh My Pi already has a `wai
 | `pi`     | `read`, `write`, `edit`                                         | `bash`, `powershell`                                 | `grep`, `find`, `ls`               |                           | `codemode`     |                                                                          |
 | `omp`    | `read`, `write`, `edit`, `ast_edit`, `lsp`, `resolve`, `reject` | `bash`, `wait`                                       | `glob`, `grep`, `ast_grep`, `find` | `web_search`              | `eval`         | `eval`                                                                   |
 
-Set `shell` at the top level to choose a preferred shell (`bash`, `pwsh`, or `zsh`). Otherwise, each source uses its own default. Selecting a specific shell tool or passing the `shell` argument to Codex overrides this preference.
+Keep dots in tool names in the configuration (`codex/web.run`). The model sees `web_run`. OpenCode permissions use `born_native_<source>_<tool>` with underscores in place of dots, so `born_native_codex_web_run` still applies if you set an alias.
 
-The shells available in DeepSeek Harness depend on the profile. Claude Code's `Bash` tool on Windows requires Git Bash.
+### Browser
 
-The Claude Code source requires permission to load a [session-local mod](https://code.claude.com/docs/en/plugins/mods/overview). For `claude/Read`, models that accept PDF attachments receive the original document. Other models receive extracted text and, when supported, page images. This conversion uses Poppler's `pdftotext` and `pdftoppm` on `PATH`.
+For `"browser": "codex"`, enable the Chrome plugin in the ChatGPT desktop app and install the [ChatGPT browser extension](https://learn.chatgpt.com/docs/chrome-extension) in the profile you use. The Node REPL can run JavaScript even with `"codemode": []`. Its default timeout is 120 seconds.
 
-Use `codex/web.run` in your configuration. The model sees `web_run` because Born Native replaces dots in tool names with underscores.
+`"codemode": "omp"` already includes browser controls. To use them alongside another Code Mode, set `"browser": "omp"`. For access to existing tabs, install [OMP Browser Relay](https://github.com/can1357/oh-my-pi/tree/main/packages/browser-relay) and ask the model to use the relay.
 
-Set `"browser": "codex"` to work with open tabs in your usual browser. [Set up the ChatGPT browser extension](https://learn.chatgpt.com/docs/chrome-extension) in the profile you use. The Node REPL works independently of `codemode` and can also run general JavaScript. Its default timeout is 120 seconds.
+### File tools
 
-Oh My Pi provides browser controls through `eval`. Use `"browser": "omp"` to add `eval` alongside another Code Mode, or just `"codemode": "omp"` to get both. To work with existing tabs, install the [OMP browser extension](https://github.com/can1357/oh-my-pi/tree/main/packages/browser-relay) and ask the model to use the relay.
+If the model can't accept PDFs, `claude/Read` needs Poppler's `pdftotext` on `PATH`. For models that accept images, it also uses `pdftoppm` to render the pages.
 
-`omp/ast_edit` previews a change. With `edit: "omp"`, `resolve` applies the proposal and `reject` discards it, through OMP's Bash commands or as separate tools with another shell.
+`omp/ast_edit` only previews changes. Select `"edit": "omp"` to include `resolve` and `reject` as OMP Bash commands or as separate tools when using another shell.
 
-In Grok `Execute`, `host.read`, `host.write`, `host.list` and `host.run` use Grok's own tools. Use `await host.mcp.listTools("tools")` to discover the calling session's tools and `await host.mcp.call("tools", name, args)` to call one.
+### Code Mode
 
-With DeepSeek Harness PTC, the model calls your selected tools from inside a program. To keep `run_code` alongside another Code Mode, include `"builtin"` in the `codemode` array.
+In Grok `Execute`, `host.read`, `host.write`, `host.list` and `host.run` use Grok's own tools. To call the tools you selected, use `await host.mcp.listTools("tools")` and `await host.mcp.call("tools", name, args)`.
 
-In OpenCode permission rules, use `born_native_<source>_<tool>` with dots replaced by underscores, such as `born_native_codex_web_run`. OpenCode's built-in `execute` uses its own tools. External Code Modes use the tools you selected.
+OpenCode's built-in `execute` uses its own tools. External Code Modes use the tools you selected.
+
+In DeepSeek Harness PTC, include `"builtin"` in the `codemode` array to keep `run_code` alongside another Code Mode.
 
 ## Building from source
 
