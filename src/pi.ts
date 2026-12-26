@@ -46,6 +46,7 @@ const categoriesByName = new Map(
     names.map((n) => [n, category as Category] as const),
   ),
 );
+const scriptName = (name: string) => name.replace(/^[^A-Za-z_$]|[^A-Za-z0-9_$]/gu, "_");
 
 // Pi's nested runner resolves by name even through an older tool context.
 // Scope only that lookup; arguments, permissions and events still go through the runner.
@@ -128,6 +129,13 @@ function definition(
     defaultActive: false,
     ...(tool.category === "codemode" && {
       exposure: "model-only" as const,
+      ...(source === "pi" && {
+        directCallError(name, { declared, callable }) {
+          if (declared.some((t) => t.name === name) || !callable.some((t) => t.name === name))
+            return;
+          return `Tool ${name} is not available as a direct tool call: call it from a ${tool.name} script, as \`await tools.${scriptName(name)}(args)\``;
+        },
+      }),
       prepareLoadout(loadout) {
         const only = pi.getSettings().codemode?.mode === "only";
         guide = undefined;
@@ -386,7 +394,6 @@ export function registerSources(
         }
     }
     if (active.has("codemode") || [...selected.values()].some((t) => t.category === "codemode")) {
-      const scriptName = (name: string) => name.replace(/^[^A-Za-z_$]|[^A-Za-z0-9_$]/gu, "_");
       const names = new Map<string, string>();
       for (const { name, exposure } of info.values()) {
         if (
