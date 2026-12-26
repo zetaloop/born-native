@@ -80,7 +80,13 @@ async function connect(
   const programs = new ProgramCalls();
   const rpc = await paired(
     runtime.NODE,
-    [path, runtime.BUNDLE, runtime.HOOK_SERVICE_ADDON, ...(shell ? [shell] : [])],
+    [
+      path,
+      runtime.BUNDLE,
+      "--grok-host-server-addon",
+      runtime.HOOK_SERVICE_ADDON,
+      ...(shell ? [shell] : []),
+    ],
     cwd,
     env,
     (m) => {

@@ -1,10 +1,8 @@
-import { fileURLToPath } from "node:url";
-
 import { hookBundle } from "./grok-runtime.mjs";
 import { listen } from "./worker.mjs";
 
 // The CLI selects the script sandbox and owns account sign-in and refresh.
-export function attach(runtime, signedIn, search, fetch, createContext) {
+function attach(runtime, signedIn, search, fetch, createContext) {
   return listen(() => ({
     async request(method, params, signal) {
       if (method === "runtime") return runtime;
@@ -25,6 +23,8 @@ export function attach(runtime, signedIn, search, fetch, createContext) {
   }));
 }
 
+// Once the daemon starts, it can only load modules from its own runtime.
+process.once("born-native:ready", attach);
 hookBundle(
   process.argv[1],
   (source, start) => `${source}{
@@ -38,7 +38,7 @@ hookBundle(
   createAgentHostBackendClients = async (network, ...args) => {
     const clients = await create(network, ...args);
     const api = clients.managedAgentToolsClient;
-    require(${JSON.stringify(fileURLToPath(import.meta.url))}).attach(
+    process.emit("born-native:ready",
       runtime, () => network.credentialManager.hasAuthentication,
       createManagedLocalWebSearchService(api, {}), createManagedLocalWebFetchService(api), createContext
     );

@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 
 import { spawnSync } from "cross-spawn";
 
+import { paired } from "../dist/stdio.js";
 import { grokProgram } from "./grok-program.mjs";
 import { hookBundle } from "./grok-runtime.mjs";
 import { serve } from "./worker.mjs";
@@ -30,7 +31,6 @@ module.exports={createGrokStitchOptions,createGrokGitExecutor,createContext,crea
 }
 
 async function agentHost(cwd) {
-  const { paired } = await import("../dist/stdio.js");
   const entry = new URL("./grok-host.mjs", import.meta.url);
   const env = { ...process.env, GROK_AGENT_HOST_NODE_ARGS: `--import=${entry}` };
   return paired("grok", ["agent", "--no-leader", "stdio"], cwd, env, undefined, async (request) => {
@@ -46,7 +46,7 @@ async function agentHost(cwd) {
 }
 
 await serve(async (send) => {
-  const [, , bundle, addonPath, shell] = process.argv;
+  const [, , bundle, , addonPath, shell] = process.argv;
   const g = factories(bundle),
     cwd = process.cwd(),
     id = randomUUID(),
