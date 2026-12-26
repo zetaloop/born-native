@@ -1,6 +1,23 @@
 import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
 
+export async function withExecutionMode(ctx, token, mode, call) {
+  const release = ctx.get("sandboxPolicy").registerExecutionMode(token, mode);
+  try {
+    return await call();
+  } finally {
+    release();
+  }
+}
+
+export async function nestedCall(pipeline, { token, host }, input) {
+  const prep = await pipeline.prepare({ ...input, parent: { token, host } });
+  return pipeline.complete(
+    prep.exec,
+    prep.kind === "dispatch" ? await pipeline.dispatch(prep.exec) : prep,
+  );
+}
+
 export function programBindings(ctx, agent, params, client) {
   const { createMcpToolDefinition } = createRequire(process.argv[1])("@deepseek-ai/dsh-mcp-client");
   const scope = agent.ctx.get("tools"),

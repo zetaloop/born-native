@@ -134,10 +134,13 @@ function start(
           if (context?.confirm) prompts.set(token, context.confirm);
           if (context?.update) updates.set(token, context.update);
           try {
+            const parentMode =
+              context?.permissionMode !== permissionMode ? context?.permissionMode : undefined;
             const params = {
               name: tool.name,
               arguments: args,
               token,
+              parentMode,
               shellEnv: context?.shellEnv,
               ...(context?.program && {
                 tools: programTools(context.program.tools),
@@ -150,7 +153,7 @@ function start(
                 question: context?.userText?.(),
               }),
             };
-            const parallel = tool.parallel && !program && tool.name !== "web_search";
+            const parallel = !parentMode && tool.parallel && !program && tool.name !== "web_search";
             if (!parallel) void together.flush();
             const result = parallel
               ? await together(params, signal)

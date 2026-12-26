@@ -12,6 +12,7 @@ import {
   searchHistory,
 } from "./catalog.ts";
 import { presentation } from "./dsh-display.mjs";
+import { nestedCall, withExecutionMode } from "./dsh-program.mjs";
 import { withOrigin } from "./origin.ts";
 import { approval } from "./permissions.ts";
 import { applyStore, ProgramTurns, programCatalog } from "./program.ts";
@@ -182,20 +183,15 @@ function attach(ctx, service, config) {
         ),
       store: store(exec.agent.session),
       async call(name, args, signal) {
-        const prep = await nested.prepare({
+        const r = await nestedCall(nested, exec, {
           name,
           arguments: args,
           signal,
           callId: `${exec.callId}/${++seq}`,
           rootCallId: exec.rootCallId,
-          parent: exec.token,
           agent: exec.agent,
           toolStep: exec.toolStep,
         });
-        const r = await nested.complete(
-          prep.exec,
-          prep.kind === "dispatch" ? await nested.dispatch(prep.exec) : prep,
-        );
         for (const c of r.additionalContexts ?? []) exec.deferContext(c);
         if (r.concludesTurn) exec.concludeTurn();
         const content = await Promise.all(
@@ -229,17 +225,20 @@ function attach(ctx, service, config) {
       inputSchema: parameters,
       outputSchema,
       async call(args, exec) {
+        const request = {
+          agent: exec.agent,
+          callId: exec.callId,
+          toolName: name,
+          signal: exec.signal,
+        };
         const confirm = async (title, message) =>
-          (await ctx.get("approval")?.request({
-            agent: exec.agent,
-            callId: exec.callId,
-            toolName: name,
-            reason: `${title}\n${message}`,
-            signal: exec.signal,
-          })) === "allowed-once";
-        const fullAccess =
-          ctx.get("sandboxPolicy")?.resolve({ session: exec.agent.session }).mode ===
-          "danger-full-access";
+          (await ctx.get("approval")?.request({ ...request, reason: `${title}\n${message}` })) ===
+          "allowed-once";
+        const mode = ctx.get("sandboxPolicy")?.resolve({
+          session: exec.agent.session,
+          parent: exec.parent?.token,
+        }).mode;
+        const fullAccess = mode === "danger-full-access";
         const needsApproval =
           !fullAccess &&
           (tool.source !== "codex" || category === "browser") &&
@@ -257,20 +256,41 @@ function attach(ctx, service, config) {
               .deriveMessages()
               .filter((m) => m.role !== "user" || m.source.kind === "user"),
           );
-        const result = replacements.has(exec)
-          ? await tool.project(args, replacements.get(exec), exec.signal)
-          : await tool.call(args, exec.signal, {
-              ...((category === "shell" || category === "codemode") && {
-                shellEnv: ctx.get("shellEnv")?.collect(exec),
-              }),
-              ...(category === "codemode" && {
-                program: bindings(exec, tool.bindings),
-              }),
-              searchHistory: history,
-              userText: () => history().at(-1)?.text,
-              confirm,
-              approved: fullAccess || needsApproval,
-            });
+        const invoke = (permissionMode) =>
+          tool.call(args, exec.signal, {
+            ...((category === "shell" || category === "codemode") && {
+              shellEnv: ctx.get("shellEnv")?.collect(exec),
+            }),
+            ...(category === "codemode" && {
+              program: bindings(exec, tool.bindings),
+            }),
+            searchHistory: history,
+            userText: () => history().at(-1)?.text,
+            confirm,
+            approved: fullAccess || needsApproval,
+            permissionMode,
+          });
+        let result;
+        if (replacements.has(exec))
+          result = await tool.project(args, replacements.get(exec), exec.signal);
+        else if (
+          tool.source === "dsh" &&
+          category === "codemode" &&
+          args.sandbox_permissions !== undefined
+        ) {
+          // An imported run_code executes in the source, but its bindings run back in this Agent.
+          const { approveEscalation, validateEscalationArgs } = host("@deepseek-ai/dsh-sandbox");
+          const { sandbox_permissions: requestedMode, justification } = args;
+          validateEscalationArgs(requestedMode, justification);
+          const granted = await approveEscalation(
+            { requestedMode, justification, effectiveMode: mode, subject: "program" },
+            { ...request, approver: ctx.get("approval") },
+          );
+          result =
+            granted === mode
+              ? await invoke(mode)
+              : await withExecutionMode(ctx, exec.token, granted, () => invoke(granted));
+        } else result = await invoke(mode);
         const view = presentation(tool, args, result, cwd);
         const meta = exec.parent ? view : withOrigin(tool, view);
         // DSH programs receive a foreground process value even for a nonzero exit.

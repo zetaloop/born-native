@@ -131,6 +131,7 @@ export interface NativeTool extends ToolSpec {
       ): void;
       confirm?: Confirm;
       approved?: boolean;
+      permissionMode?: string;
       userText?: () => string | undefined;
       searchHistory?: () => ConversationText[];
       update?: Update;

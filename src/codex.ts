@@ -46,6 +46,7 @@ interface Invocation {
   nativeId?: string;
   captured?: boolean;
   failed?: boolean;
+  permissionMode?: string;
   history?: ConversationText[];
   update?: Update;
   confirm?: Confirm;
@@ -197,6 +198,7 @@ async function start(
                         input: custom ? args.input : input,
                       }
                     : undefined,
+                  context?.permissionMode,
                 );
                 if (context?.programValue && name === "web.run")
                   return result.then((r) =>
@@ -359,7 +361,7 @@ async function start(
     calls = entries.filter((c) => !c.signal?.aborted);
     const first = calls[0];
     if (!first) return entries.map(() => ({ content: [] }));
-    const { item, value, history } = first;
+    const { item, value, history, permissionMode: sandbox = permissionMode } = first;
     for (const call of calls) {
       const item = call.item;
       if (
@@ -403,10 +405,11 @@ async function start(
         });
       const started = await rpc.request("turn/start", {
         threadId,
+        approvalPolicy: !browser && sandbox === "danger-full-access" ? "never" : "on-request",
         sandboxPolicy:
-          permissionMode === "danger-full-access"
+          sandbox === "danger-full-access"
             ? { type: "dangerFullAccess" }
-            : permissionMode === "read-only"
+            : sandbox === "read-only"
               ? { type: "readOnly", networkAccess: true }
               : { type: "workspaceWrite", writableRoots, networkAccess: true },
         ...(mode === "tools" && { model: value ? valueModel : slug }),
@@ -443,6 +446,7 @@ async function start(
     for (const [i, c] of entries.entries()) c.complete = () => complete(i, reply(c));
     return schedule(entries, signal);
   });
+  let batchMode = permissionMode;
   function enqueue(
     item: ToolCall,
     signal?: AbortSignal,
@@ -450,10 +454,12 @@ async function start(
     history?: ConversationText[],
     update?: Update,
     value?: Invocation["value"],
+    sandbox = permissionMode,
   ) {
     const call: Invocation = {
       id: randomUUID(),
       item,
+      permissionMode: sandbox,
       output: "",
       failed: item.name === "apply_patch",
       ...(value && { value }),
@@ -462,7 +468,10 @@ async function start(
       ...(history && { history }),
       ...(update && { update }),
     };
-    if (!value && mode === "tools" && item.name !== "apply_patch")
+    if (!value && mode === "tools" && item.name !== "apply_patch") {
+      // Codex applies one sandbox policy to every tool in a turn.
+      if (batchMode !== sandbox) void direct.flush();
+      batchMode = sandbox;
       return direct(
         call,
         signal,
@@ -470,6 +479,7 @@ async function start(
           ? String(JSON.parse(String(item.arguments)).session_id)
           : undefined,
       );
+    }
     void direct.flush();
     return schedule([call], signal).then(([r]) => r as Result);
   }

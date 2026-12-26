@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
 
-import { programBindings } from "./dsh-program.mjs";
+import { nestedCall, programBindings, withExecutionMode } from "./dsh-program.mjs";
 import { categories } from "./dsh-tools.mjs";
 import { programClient } from "./program-worker.mjs";
 
@@ -65,8 +65,14 @@ function displayMeta(tool, args, result, display) {
 }
 
 export function apply(ctx) {
-  const { ToolStep } = host("@deepseek-ai/dsh-tools/pipeline");
+  const { ToolExecutionPipeline, ToolStep } = host("@deepseek-ai/dsh-tools/pipeline");
   ctx.effect(() => {
+    const nested = new ToolExecutionPipeline(ctx, {
+      get(name, agent, step) {
+        const tool = ctx.tools.get(name, agent);
+        if (tool && step.declares(tool)) return tool;
+      },
+    });
     const lifetime = new AbortController();
     const running = new Map();
     let handle;
@@ -243,8 +249,26 @@ export function apply(ctx) {
                 previousQuestion = params.question;
               }
               const batch = await shellEnv.run(params.shellEnv, () =>
-                ctx.agents.withInitiator(agent, () =>
-                  ctx.tools.execute({
+                ctx.agents.withInitiator(agent, async () => {
+                  if (params.parentMode) {
+                    const token = Symbol();
+                    const result = await withExecutionMode(ctx, token, params.parentMode, () =>
+                      nestedCall(
+                        nested,
+                        { token },
+                        {
+                          agent,
+                          toolStep,
+                          signal,
+                          name: params.name,
+                          callId: params.token,
+                          arguments: params.arguments,
+                        },
+                      ),
+                    );
+                    return { results: [{ result }] };
+                  }
+                  return ctx.tools.execute({
                     agent,
                     toolStep,
                     signal,
@@ -254,8 +278,8 @@ export function apply(ctx) {
                       name: p.name,
                       arguments: JSON.stringify(p.arguments),
                     })),
-                  }),
-                ),
+                  });
+                }),
               );
               const replies = await Promise.all(
                 batch.results.map(async ({ result }, index) => {
